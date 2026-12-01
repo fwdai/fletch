@@ -329,7 +329,7 @@ export const createUiSlice: SliceCreator<UiSlice> = (set, get, { api, hostId }) 
     // (see `Onboarding/index.tsx`). This covers onboarding being marked
     // complete some other way; `data_sharing_disclosed` is idempotent, so the
     // normal path is a no-op here.
-    if (firstCompletion) void api.dataSharingDisclosed();
+    if (firstCompletion) get().dataSharingDisclosed();
     // The Linux VM's image downloads from here on, in the background: the
     // welcome just shown carried the data-sharing disclosure, which is what
     // the host waited for (`boxes::setup::autostart` at its next boot does

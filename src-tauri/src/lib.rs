@@ -323,6 +323,9 @@ fn db_error_message(err: &crate::error::Error) -> (&'static str, String) {
 /// opposite — because it preserves into a live db, where the legacy main name is
 /// its re-run sentinel and quarantine can't help once the main file exists.)
 fn move_db_aside(data_dir: &std::path::Path) -> crate::error::Result<()> {
+    // The crash-report gate spoke for the database being replaced; the fresh
+    // one has agreed to nothing until boot has read it.
+    crash_reports::record(false);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -452,6 +455,11 @@ async fn set_crash_reports_enabled(
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
     let conn = state.lock();
+    // Off closes the gate before the choice is stored, and on opens it only
+    // after: interrupted between the two, the gate is the stricter of them.
+    if !enabled {
+        crash_reports::record(false);
+    }
     database::set_setting(
         &conn,
         crash_reports::SETTING,

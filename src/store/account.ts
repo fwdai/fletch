@@ -56,6 +56,11 @@ export interface AccountSlice {
   refreshLinear: () => Promise<void>;
   setTelemetryEnabled: (enabled: boolean) => void;
   setCrashReportsEnabled: (enabled: boolean) => void;
+  /** A fresh install has left the welcome screen, which carries the
+   *  data-sharing disclosure and its two switches: tell the backend, which
+   *  releases what it was holding. Sent only after every switch flipped before
+   *  it has been written, so a box cleared on the way out is honoured. */
+  dataSharingDisclosed: () => void;
   setKeepAwakeOnPower: (enabled: boolean) => void;
   setCodeIndexingEnabled: (enabled: boolean) => void;
   setContextLayerEnabled: (enabled: boolean) => void;
@@ -65,116 +70,128 @@ export interface AccountSlice {
   setDictationAutoStop: (enabled: boolean) => void;
 }
 
-export const createAccountSlice: SliceCreator<AccountSlice> = (set, get, { api }) => ({
-  account: null,
-  gitIdentity: null,
-  telemetryEnabled: true,
-  crashReportsEnabled: true,
-  reportingDisabledByEnv: false,
-  keepAwakeOnPower: true,
-  codeIndexingEnabled: true,
-  contextLayerEnabled: false,
-  dictationEngineEnabled: false,
-  dictationAutoStop: true,
-  github: null,
-  linear: null,
+export const createAccountSlice: SliceCreator<AccountSlice> = (set, get, { api }) => {
+  // The two consent switches and the disclosure reach the backend one at a
+  // time, each only once the one before it has been answered. Sent side by
+  // side their order there is not guaranteed, and the order is the meaning: a
+  // disclosure that overtook "off" would release what the user just declined,
+  // and an "on" that overtook a later "off" would leave reporting on.
+  let consentWrites: Promise<void> = Promise.resolve();
+  const inOrder = (write: () => Promise<void>) => {
+    consentWrites = consentWrites.then(write).catch(() => {});
+  };
+  return {
+    account: null,
+    gitIdentity: null,
+    telemetryEnabled: true,
+    crashReportsEnabled: true,
+    reportingDisabledByEnv: false,
+    keepAwakeOnPower: true,
+    codeIndexingEnabled: true,
+    contextLayerEnabled: false,
+    dictationEngineEnabled: false,
+    dictationAutoStop: true,
+    github: null,
+    linear: null,
 
-  saveAccount: async (patch) => {
-    const current = get().account;
-    if (!current) return;
-    try {
-      await saveAccountProfile(current.id, patch);
-      set({ account: { ...current, ...patch } });
-    } catch (e) {
-      set({ lastError: String(e) });
-    }
-  },
-  refreshAccount: async () => {
-    try {
-      const row = await getAccount();
-      if (row) set({ account: toProfile(row) });
-    } catch (e) {
-      set({ lastError: String(e) });
-    }
-  },
-  refreshGithub: async () => {
-    // `github` is this host's own answer (`ghStatusActive` is routed), so it
-    // lands in this host's state whichever host is on screen by then.
-    const status = await api
-      .ghStatusActive()
-      // A failed probe means we can't confirm a connection — treat as
-      // not-connected so gated UI shows "connect" rather than a spinner.
-      .catch(() => ({ installed: true, authenticated: false, login: null }));
-    set({ github: status });
-  },
-  refreshLinear: async () => {
-    try {
-      set({ linear: await api.linearStatus() });
-    } catch {
-      // A failed probe means we can't confirm a connection — treat as
-      // not-connected so gated UI shows "connect" rather than a spinner.
-      set({ linear: { authenticated: false, user: null } });
-    }
-  },
-  disconnectGithub: async () => {
-    try {
-      await api.githubDisconnect();
-      // Re-probe rather than assume: the token this cleared is this Mac's, and
-      // `github` is this host's answer — on a paired host it is unchanged by
-      // the disconnect, and writing "not connected" there would shut gates the
-      // host can still pass. A failed write leaves the token stored, and the
-      // probe reports that too.
-      await get().refreshGithub();
-    } catch (e) {
-      set({ lastError: String(e) });
-    }
-  },
-  setTelemetryEnabled: (enabled) => {
-    set({ telemetryEnabled: enabled });
-    // The backend command persists the `telemetry_enabled` setting AND toggles
-    // the live pipeline, so we don't also call setSetting here.
-    void api.setTelemetryEnabled(enabled);
-  },
-  setCrashReportsEnabled: (enabled) => {
-    set({ crashReportsEnabled: enabled });
-    void api.setCrashReportsEnabled(enabled);
-  },
-  setKeepAwakeOnPower: (enabled) => {
-    set({ keepAwakeOnPower: enabled });
-    // The backend command persists `keep_awake_on_power` and updates the live
-    // sleep assertion, so no setSetting here.
-    void api.setKeepAwakeOnPower(enabled);
-  },
-  setCodeIndexingEnabled: (enabled) => {
-    set({ codeIndexingEnabled: enabled });
-    // The backend command persists `code_indexing_enabled` and (when enabling)
-    // warms the index in the background, so we don't also call setSetting here.
-    void api.setCodeIndexingEnabled(enabled);
-  },
-  setContextLayerEnabled: (enabled) => {
-    set({ contextLayerEnabled: enabled });
-    // Host-owned: the backend command persists `context_layer_enabled`.
-    void api.setContextLayerEnabled(enabled);
-  },
-  setDictationEngineEnabled: async (enabled) => {
-    const previous = get().dictationEngineEnabled;
-    set({ dictationEngineEnabled: enabled });
-    // The backend command persists `dictation_engine` and (when enabling)
-    // downloads the model in the background, so we don't also call setSetting.
-    // Optimistic, but not blindly: a failed write puts the toggle back, since
-    // this one gates a half-gigabyte download and a delete.
-    try {
-      await api.setDictationEngine(enabled);
-      return true;
-    } catch {
-      set({ dictationEngineEnabled: previous });
-      return false;
-    }
-  },
-  setDictationAutoStop: (enabled) => {
-    set({ dictationAutoStop: enabled });
-    // The backend command persists `dictation_auto_stop` and updates the
-    // silence monitor's mirror, so no setSetting here.
-    void api.setDictationAutoStop(enabled);
-  },
-});
+    saveAccount: async (patch) => {
+      const current = get().account;
+      if (!current) return;
+      try {
+        await saveAccountProfile(current.id, patch);
+        set({ account: { ...current, ...patch } });
+      } catch (e) {
+        set({ lastError: String(e) });
+      }
+    },
+    refreshAccount: async () => {
+      try {
+        const row = await getAccount();
+        if (row) set({ account: toProfile(row) });
+      } catch (e) {
+        set({ lastError: String(e) });
+      }
+    },
+    refreshGithub: async () => {
+      // `github` is this host's own answer (`ghStatusActive` is routed), so it
+      // lands in this host's state whichever host is on screen by then.
+      const status = await api
+        .ghStatusActive()
+        // A failed probe means we can't confirm a connection — treat as
+        // not-connected so gated UI shows "connect" rather than a spinner.
+        .catch(() => ({ installed: true, authenticated: false, login: null }));
+      set({ github: status });
+    },
+    refreshLinear: async () => {
+      try {
+        set({ linear: await api.linearStatus() });
+      } catch {
+        // A failed probe means we can't confirm a connection — treat as
+        // not-connected so gated UI shows "connect" rather than a spinner.
+        set({ linear: { authenticated: false, user: null } });
+      }
+    },
+    disconnectGithub: async () => {
+      try {
+        await api.githubDisconnect();
+        // Re-probe rather than assume: the token this cleared is this Mac's, and
+        // `github` is this host's answer — on a paired host it is unchanged by
+        // the disconnect, and writing "not connected" there would shut gates the
+        // host can still pass. A failed write leaves the token stored, and the
+        // probe reports that too.
+        await get().refreshGithub();
+      } catch (e) {
+        set({ lastError: String(e) });
+      }
+    },
+    setTelemetryEnabled: (enabled) => {
+      set({ telemetryEnabled: enabled });
+      // The backend command persists the `telemetry_enabled` setting AND toggles
+      // the live pipeline, so we don't also call setSetting here.
+      inOrder(() => api.setTelemetryEnabled(enabled));
+    },
+    setCrashReportsEnabled: (enabled) => {
+      set({ crashReportsEnabled: enabled });
+      inOrder(() => api.setCrashReportsEnabled(enabled));
+    },
+    dataSharingDisclosed: () => inOrder(() => api.dataSharingDisclosed()),
+    setKeepAwakeOnPower: (enabled) => {
+      set({ keepAwakeOnPower: enabled });
+      // The backend command persists `keep_awake_on_power` and updates the live
+      // sleep assertion, so no setSetting here.
+      void api.setKeepAwakeOnPower(enabled);
+    },
+    setCodeIndexingEnabled: (enabled) => {
+      set({ codeIndexingEnabled: enabled });
+      // The backend command persists `code_indexing_enabled` and (when enabling)
+      // warms the index in the background, so we don't also call setSetting here.
+      void api.setCodeIndexingEnabled(enabled);
+    },
+    setContextLayerEnabled: (enabled) => {
+      set({ contextLayerEnabled: enabled });
+      // Host-owned: the backend command persists `context_layer_enabled`.
+      void api.setContextLayerEnabled(enabled);
+    },
+    setDictationEngineEnabled: async (enabled) => {
+      const previous = get().dictationEngineEnabled;
+      set({ dictationEngineEnabled: enabled });
+      // The backend command persists `dictation_engine` and (when enabling)
+      // downloads the model in the background, so we don't also call setSetting.
+      // Optimistic, but not blindly: a failed write puts the toggle back, since
+      // this one gates a half-gigabyte download and a delete.
+      try {
+        await api.setDictationEngine(enabled);
+        return true;
+      } catch {
+        set({ dictationEngineEnabled: previous });
+        return false;
+      }
+    },
+    setDictationAutoStop: (enabled) => {
+      set({ dictationAutoStop: enabled });
+      // The backend command persists `dictation_auto_stop` and updates the
+      // silence monitor's mirror, so no setSetting here.
+      void api.setDictationAutoStop(enabled);
+    },
+  };
+};

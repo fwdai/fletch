@@ -32,7 +32,8 @@ export const miscApi = {
   // A fresh install has left the welcome screen, which carries the
   // data-sharing disclosure: the backend releases the events it was holding
   // and lets crash reports through. Idempotent. See `data_sharing_disclosed`
-  // (Rust).
+  // (Rust). Call it through the store's `dataSharingDisclosed`, which sends it
+  // only after the consent switches flipped before it have been written.
   dataSharingDisclosed: () => invokeLocal<void>("data_sharing_disclosed"),
   // Raise a renderer-observed product event. Don't call this directly — go
   // through the typed `track()` in `@/util/track`, which is the gate that keeps
