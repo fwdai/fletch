@@ -322,15 +322,20 @@ export const createUiSlice: SliceCreator<UiSlice> = (set, get, { api, hostId }) 
   openOnboarding: () => set({ onboardingOpen: true }),
   closeOnboarding: () => {
     const firstCompletion = !get().onboardingComplete;
-    set({ onboardingOpen: false, onboardingComplete: true });
-    // A stored `onboardingComplete` is what tells the next launch that the
-    // data-sharing disclosure was passed, so on a first run it is written only
-    // once the backend has stored the disclosure and the two choices made on
-    // it — never beside it, and never when that failed. If it did fail, the
-    // app carries on for this session with nothing reported, and the next
-    // launch starts from the welcome again. (The disclosure is usually sent
+    set({ onboardingOpen: false });
+    // `onboardingComplete` is what tells the next launch that the data-sharing
+    // disclosure was passed, so on a first run it becomes true — here and in
+    // the database — only once the backend has stored the disclosure and the
+    // two choices made on it: never beside it, and never when that failed. If
+    // it did fail, the app carries on for this session with nothing reported
+    // and onboarding still not complete, so reopening it and closing it again
+    // sends the disclosure again rather than completing without one, and the
+    // next launch starts from the welcome. (The disclosure is usually sent
     // already, on "Get started"; sending it again is a no-op.)
-    const complete = () => void setSetting("onboardingComplete", "true");
+    const complete = () => {
+      set({ onboardingComplete: true });
+      void setSetting("onboardingComplete", "true");
+    };
     if (firstCompletion) {
       void get()
         .dataSharingDisclosed()

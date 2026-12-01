@@ -97,6 +97,8 @@ describe("consent writes", () => {
 
     expect(api.dataSharingDisclosed.mock.calls).toEqual([[{ usage: false, crashes: true }]]);
     expect(store.getState().lastError).toContain("database is locked");
+    // The disclosure stored the opt-out the switch could not, so off it is.
+    expect(store.getState().telemetryEnabled).toBe(false);
   });
 
   it("report a disclosure the backend refused", async () => {
@@ -106,5 +108,103 @@ describe("consent writes", () => {
     store.getState().dataSharingDisclosed();
     await settle();
     expect(store.getState().lastError).toContain("disk full");
+  });
+});
+
+/** A backend that holds the two switches, and can be told to refuse writes:
+ *  what is actually in effect, to hold the store against. */
+function makeBackend() {
+  const held = { telemetryEnabled: true, crashReportsEnabled: true };
+  let refusing = false;
+  const write = (apply: () => void) => () =>
+    refusing ? Promise.reject(new Error("database is locked")) : Promise.resolve(apply());
+  const { api, store } = makeStore();
+  api.setTelemetryEnabled.mockImplementation((enabled) =>
+    write(() => {
+      held.telemetryEnabled = enabled;
+    })(),
+  );
+  api.setCrashReportsEnabled.mockImplementation((enabled) =>
+    write(() => {
+      held.crashReportsEnabled = enabled;
+    })(),
+  );
+  const shown = () => {
+    const { telemetryEnabled, crashReportsEnabled } = store.getState();
+    return { telemetryEnabled, crashReportsEnabled };
+  };
+  return { held, store, shown, refuse: (on: boolean) => void (refusing = on) };
+}
+
+// A switch must never sit at "off" while the backend goes on reporting. When
+// the backend refuses a write, reporting stands where it stood, so the switch
+// goes back there and says why.
+describe("a consent write the backend refused", () => {
+  it("puts the usage switch back where reporting actually stands", async () => {
+    const { held, store, shown, refuse } = makeBackend();
+    refuse(true);
+
+    store.getState().setTelemetryEnabled(false);
+    expect(store.getState().telemetryEnabled).toBe(false);
+    await settle();
+
+    expect(held.telemetryEnabled).toBe(true);
+    expect(shown()).toEqual(held);
+    expect(store.getState().lastError).toContain("database is locked");
+  });
+
+  it("puts the crash-report switch back where reporting actually stands", async () => {
+    const { held, store, shown, refuse } = makeBackend();
+    refuse(true);
+
+    store.getState().setCrashReportsEnabled(false);
+    await settle();
+
+    expect(held.crashReportsEnabled).toBe(true);
+    expect(shown()).toEqual(held);
+    expect(store.getState().lastError).toContain("database is locked");
+  });
+
+  it("shows what the backend holds after any mix of accepted and refused writes", async () => {
+    const { held, store, shown, refuse } = makeBackend();
+
+    // Off is accepted; the change of mind after it is refused.
+    store.getState().setTelemetryEnabled(false);
+    await settle();
+    refuse(true);
+    store.getState().setTelemetryEnabled(true);
+    await settle();
+    expect(held.telemetryEnabled).toBe(false);
+    expect(shown()).toEqual(held);
+
+    // Flipped twice, both refused: back to where it started, not to the
+    // value in between.
+    store.getState().setCrashReportsEnabled(false);
+    store.getState().setCrashReportsEnabled(true);
+    store.getState().setCrashReportsEnabled(false);
+    await settle();
+    expect(held.crashReportsEnabled).toBe(true);
+    expect(shown()).toEqual(held);
+
+    // And once the backend answers again, a click sticks.
+    refuse(false);
+    store.getState().setCrashReportsEnabled(false);
+    await settle();
+    expect(held.crashReportsEnabled).toBe(false);
+    expect(shown()).toEqual(held);
+  });
+
+  it("keeps showing the latest click while an earlier write is still out", async () => {
+    const { api, store } = makeStore();
+    const first = deferred();
+    api.setTelemetryEnabled.mockReturnValueOnce(first.promise).mockResolvedValue();
+
+    store.getState().setTelemetryEnabled(false);
+    store.getState().setTelemetryEnabled(true);
+    first.reject(new Error("no"));
+    await settle();
+    // The refused "off" does not drag the switch anywhere: the "on" after it
+    // was accepted, and on is what shows.
+    expect(store.getState().telemetryEnabled).toBe(true);
   });
 });

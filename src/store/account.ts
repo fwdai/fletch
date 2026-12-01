@@ -79,20 +79,43 @@ export const createAccountSlice: SliceCreator<AccountSlice> = (set, get, { api }
   // "on" that overtook a later "off" would leave reporting on, and a stale
   // switch landing after the disclosure would undo the choices it carried.
   //
-  // A write the backend refused is reported, never passed over in silence: the
-  // switch on screen would otherwise claim a choice that is not in effect.
+  // And a switch never goes on claiming a choice the backend does not hold.
+  // While writes are in flight the switches show the user's latest clicks;
+  // the moment the last one is answered they show what the backend accepted.
+  // When every write went through that is the same thing. When one was
+  // refused, the switch goes back to where reporting actually stands and the
+  // refusal is reported.
+  type Switches = Pick<AccountSlice, "telemetryEnabled" | "crashReportsEnabled">;
   let consentWrites: Promise<unknown> = Promise.resolve();
-  /** Resolves whether the backend accepted the write. */
-  const inOrder = (write: () => Promise<void>): Promise<boolean> => {
-    const accepted = consentWrites.then(write).then(
-      () => true,
+  let inFlight = 0;
+  /** What the backend holds, as far as its answers say. Read from the store
+   *  whenever nothing is in flight — that is when the two agree. */
+  let accepted: Switches = { telemetryEnabled: true, crashReportsEnabled: true };
+  /** Show `next` and send it; resolves whether the backend accepted it. */
+  const writeConsent = (next: Partial<Switches>, send: () => Promise<void>): Promise<boolean> => {
+    if (inFlight === 0) {
+      const { telemetryEnabled, crashReportsEnabled } = get();
+      accepted = { telemetryEnabled, crashReportsEnabled };
+    }
+    inFlight += 1;
+    set(next);
+    const answered = consentWrites.then(send).then(
+      () => {
+        accepted = { ...accepted, ...next };
+        return true;
+      },
       (e) => {
         set({ lastError: `Couldn't save your data-sharing choice: ${e}` });
         return false;
       },
     );
-    consentWrites = accepted;
-    return accepted;
+    const settled = answered.then((ok) => {
+      inFlight -= 1;
+      if (inFlight === 0) set(accepted);
+      return ok;
+    });
+    consentWrites = settled;
+    return settled;
   };
   return {
     account: null,
@@ -158,26 +181,23 @@ export const createAccountSlice: SliceCreator<AccountSlice> = (set, get, { api }
         set({ lastError: String(e) });
       }
     },
-    setTelemetryEnabled: (enabled) => {
-      set({ telemetryEnabled: enabled });
-      // The backend command persists the `telemetry_enabled` setting AND toggles
-      // the live pipeline, so we don't also call setSetting here.
-      void inOrder(() => api.setTelemetryEnabled(enabled));
-    },
-    setCrashReportsEnabled: (enabled) => {
-      set({ crashReportsEnabled: enabled });
-      void inOrder(() => api.setCrashReportsEnabled(enabled));
-    },
+    // The backend command persists the `telemetry_enabled` setting AND toggles
+    // the live pipeline, so we don't also call setSetting here.
+    setTelemetryEnabled: (enabled) =>
+      void writeConsent({ telemetryEnabled: enabled }, () => api.setTelemetryEnabled(enabled)),
+    setCrashReportsEnabled: (enabled) =>
+      void writeConsent({ crashReportsEnabled: enabled }, () =>
+        api.setCrashReportsEnabled(enabled),
+      ),
     dataSharingDisclosed: () => {
       // The choices as they stand at this moment — the click that left the
       // welcome screen — and not whatever an earlier write managed to store:
       // the backend applies these itself, so a switch write that failed on
       // the way cannot leave it releasing what the user declined.
-      const choices = {
-        usage: get().telemetryEnabled,
-        crashes: get().crashReportsEnabled,
-      };
-      return inOrder(() => api.dataSharingDisclosed(choices));
+      const { telemetryEnabled, crashReportsEnabled } = get();
+      return writeConsent({ telemetryEnabled, crashReportsEnabled }, () =>
+        api.dataSharingDisclosed({ usage: telemetryEnabled, crashes: crashReportsEnabled }),
+      );
     },
     setKeepAwakeOnPower: (enabled) => {
       set({ keepAwakeOnPower: enabled });

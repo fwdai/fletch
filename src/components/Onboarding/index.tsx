@@ -28,7 +28,7 @@ export function Onboarding() {
   const [ready, setReady] = useState(false);
 
   // Is this the real first run, or a replay from Settings › Developer? Frozen
-  // at mount: `closeOnboarding` flips `onboardingComplete` to true, and the
+  // at mount: `closeOnboarding` ends with `onboardingComplete` true, and the
   // terminal event must not report itself as a replay on the way out.
   const firstRun = useRef(!onboardingComplete).current;
 
