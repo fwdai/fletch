@@ -9,8 +9,11 @@
 // not repeated here — one event, one emitter.
 //
 // Consent is enforced downstream in `telemetry::track` (Rust), so nothing here
-// needs to check the opt-out flag. Properties stay categorical — enums, counts,
-// booleans; never paths, repo/branch names, prompts, or raw error strings.
+// needs to check the opt-out flag — or whether a fresh install has got past
+// the welcome screen's disclosure yet: events raised before that are held
+// there and go out only once it has. Properties stay categorical — enums,
+// counts, booleans; never paths, repo/branch names, prompts, or raw error
+// strings.
 
 import { localEngine } from "@/api/engine";
 import type { ConnectFailureReason } from "./connectFailure";
@@ -61,7 +64,8 @@ interface EventMap {
   onboarding_abandoned: OnboardingCommon & { step: OnboardingStep };
   /** What the pre-flight found on this machine, once per onboarding session,
    *  the moment the automatic checks have an answer — on whichever screen the
-   *  user is, so a machine whose owner quits at the welcome is still counted.
+   *  user is. On a first run it is held with the rest until the welcome is
+   *  left, so a machine whose owner quits there is never reported.
    *  The one event that says what people install Fletch onto: which agent
    *  CLIs they already have (by provider id), whether git was theirs, ours,
    *  or missing, and whether GitHub was already connected. `os`, `arch` and

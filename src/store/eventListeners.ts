@@ -150,6 +150,8 @@ export const hydrateSettings = async (engine: Engine, set: AppSet) => {
       // switch a caller to `setSetting("telemetryEnabled", …)`: that's a
       // different key and the toggle would silently stop working.
       telemetryEnabled: s.telemetry_enabled !== "false",
+      // Opt-out, backend-owned (`set_crash_reports_enabled`): only "false" disables.
+      crashReportsEnabled: s.crash_reports_enabled !== "false",
       // Opt-out, backend-owned (`set_keep_awake_on_power`): only "false" disables.
       keepAwakeOnPower: s.keep_awake_on_power !== "false",
       // The local dictation engine is opt-in and backend-owned (written by
@@ -204,6 +206,12 @@ export const hydrateAccount = async (api: Api, set: AppSet) => {
     set({ gitIdentity: await api.gitIdentity() });
   } catch {
     // Non-fatal — see above.
+  }
+  // Whether the environment has switched reporting off under the two toggles.
+  try {
+    set({ reportingDisabledByEnv: await api.reportingDisabledByEnv() });
+  } catch {
+    // Non-fatal — the toggles then show the settings as stored.
   }
 };
 

@@ -17,14 +17,27 @@ export const miscApi = {
   // pipeline (events themselves are emitted from the backend).
   setTelemetryEnabled: (enabled: boolean) =>
     invokeLocal<void>("set_telemetry_enabled", { enabled }),
+  // Crash and error reports. Persists the opt-out flag and updates the gate
+  // every reporter reads.
+  setCrashReportsEnabled: (enabled: boolean) =>
+    invokeLocal<void>("set_crash_reports_enabled", { enabled }),
+  /** Whether `DO_NOT_TRACK` (or `FLETCH_DO_NOT_TRACK`) in the app's environment
+   *  has turned usage analytics and crash reports off, whatever the switches
+   *  say. */
+  reportingDisabledByEnv: () => invokeLocal<boolean>("reporting_disabled_by_env"),
   // Keep this Mac awake while on external power. Persists the opt-out flag and
   // updates the live sleep assertion.
   setKeepAwakeOnPower: (enabled: boolean) =>
     invokeLocal<void>("set_keep_awake_on_power", { enabled }),
-  // Emit the deferred first `app_opened` once the onboarding overlay (which
-  // carries the data-sharing disclosure) is on screen. Idempotent per process.
-  // See `track_app_opened` (Rust).
-  trackAppOpened: () => invokeLocal<void>("track_app_opened"),
+  /** A fresh install has left the welcome screen, which carries the
+   *  data-sharing disclosure, with these two choices made on it. The backend
+   *  stores both and only then releases the events it was holding and lets
+   *  crash reports through, each subject to its choice; if it cannot store
+   *  them it rejects and releases nothing. Idempotent. Call it through the
+   *  store's `dataSharingDisclosed`, which keeps it in order with the
+   *  switches. See `data_sharing_disclosed` (Rust). */
+  dataSharingDisclosed: (choices: { usage: boolean; crashes: boolean }) =>
+    invokeLocal<void>("data_sharing_disclosed", choices),
   // Raise a renderer-observed product event. Don't call this directly — go
   // through the typed `track()` in `@/util/track`, which is the gate that keeps
   // event names and property shapes honest.

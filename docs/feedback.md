@@ -72,8 +72,8 @@ gate**: turning off usage analytics should not silence a message the user
 deliberately typed and pressed Send on. The modal states its destination in
 plain text — "your app version and platform, nothing else" — and the event is
 built to keep that promise even for an opted-out user: a throwaway id per
-submission rather than the install's machine-derived telemetry identity, no
-install age, and no person profile. Nothing calls `$identify`, so a
+submission rather than the install's own telemetry id, no install age, and no
+person profile. Nothing calls `$identify`, so a
 `contact_email` is one event property, never a person profile.
 
 Feedback is still hard-gated on `QUORUM_POSTHOG_KEY` being baked in: an

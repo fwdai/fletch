@@ -39,6 +39,12 @@ export function GeneralPane() {
   const setNotifyPrActivity = useAppStore((s) => s.setNotifyPrActivity);
   const telemetryEnabled = useAppStore((s) => s.telemetryEnabled);
   const setTelemetryEnabled = useAppStore((s) => s.setTelemetryEnabled);
+  const crashReportsEnabled = useAppStore((s) => s.crashReportsEnabled);
+  const setCrashReportsEnabled = useAppStore((s) => s.setCrashReportsEnabled);
+  // DO_NOT_TRACK in the app's environment overrides both switches, so they
+  // show what is in effect rather than what is stored.
+  const reportingDisabledByEnv = useAppStore((s) => s.reportingDisabledByEnv);
+  const envTip = "Off because DO_NOT_TRACK is set in Fletch's environment.";
   const autoArchiveIdleDays = useAppStore((s) => s.autoArchiveIdleDays);
   const setAutoArchiveIdleDays = useAppStore((s) => s.setAutoArchiveIdleDays);
   const revealLogs = useAppStore((s) => s.revealLogs);
@@ -150,7 +156,20 @@ export function GeneralPane() {
           title="Usage analytics"
           sub="Anonymous usage events that help improve Fletch. Never includes code, paths, or prompts."
         >
-          <SetToggle on={telemetryEnabled} onClick={() => setTelemetryEnabled(!telemetryEnabled)} />
+          <SetToggle
+            on={telemetryEnabled && !reportingDisabledByEnv}
+            disabled={reportingDisabledByEnv}
+            tip={envTip}
+            onClick={() => setTelemetryEnabled(!telemetryEnabled)}
+          />
+        </SetRow>
+        <SetRow title="Crash reports" sub="Scrubbed crash and error reports that help us fix bugs.">
+          <SetToggle
+            on={crashReportsEnabled && !reportingDisabledByEnv}
+            disabled={reportingDisabledByEnv}
+            tip={envTip}
+            onClick={() => setCrashReportsEnabled(!crashReportsEnabled)}
+          />
         </SetRow>
         <SetRow title="Logs" sub="Find the local log file to attach to a bug report.">
           <Button variant="outline" onClick={() => void revealLogs()}>

@@ -5,7 +5,6 @@
 // so they are usually answered before the welcome is even dismissed.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useEngine } from "@/api/engine";
 import { FletchLockup } from "@/components/FletchLockup";
 import { Icon } from "@/components/Icon";
 import { useAppStore } from "@/store";
@@ -21,7 +20,6 @@ type Screen = "welcome" | "preflight";
 const SCREENS: Screen[] = ["welcome", "preflight"];
 
 export function Onboarding() {
-  const { api } = useEngine();
   const closeOnboarding = useAppStore((s) => s.closeOnboarding);
   const onboardingComplete = useAppStore((s) => s.onboardingComplete);
 
@@ -30,7 +28,7 @@ export function Onboarding() {
   const [ready, setReady] = useState(false);
 
   // Is this the real first run, or a replay from Settings › Developer? Frozen
-  // at mount: `closeOnboarding` flips `onboardingComplete` to true, and the
+  // at mount: `closeOnboarding` ends with `onboardingComplete` true, and the
   // terminal event must not report itself as a replay on the way out.
   const firstRun = useRef(!onboardingComplete).current;
 
@@ -44,14 +42,15 @@ export function Onboarding() {
     return () => window.clearTimeout(id);
   }, [idx]);
 
-  // On a fresh install the backend defers the first `app_opened` to here: the
-  // welcome carries the data-sharing disclosure, so this is the earliest point
-  // at which telemetry has been disclosed. Only on a real first run: an
-  // already-onboarded user got their `app_opened` at launch. (`send_app_opened`
-  // in Rust also collapses repeats, which covers StrictMode's double-mount.)
-  useEffect(() => {
-    if (firstRun) void api.trackAppOpened();
-  }, [firstRun, api]);
+  // On a fresh install the backend holds every event — these included — until
+  // the welcome, which carries the data-sharing disclosure and its switches,
+  // has been left: "Get started" here, or the ✕, which `closeOnboarding`
+  // answers for. Quitting on the welcome sends nothing. A replay is past all
+  // that.
+  const dataSharingDisclosed = useAppStore((s) => s.dataSharingDisclosed);
+  const disclosed = useCallback(() => {
+    if (firstRun) void dataSharingDisclosed();
+  }, [firstRun, dataSharingDisclosed]);
 
   // The funnel: one event per screen, plus the terminal event below.
   useEffect(() => {
@@ -71,7 +70,10 @@ export function Onboarding() {
     },
     [idx],
   );
-  const start = useCallback(() => go(1), [go]);
+  const start = useCallback(() => {
+    disclosed();
+    go(1);
+  }, [disclosed, go]);
 
   // The checks run from mount; agent probing polls while the pre-flight is up
   // so an install finishing lights its row up without a manual re-check.

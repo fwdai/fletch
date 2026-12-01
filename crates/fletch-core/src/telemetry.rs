@@ -9,14 +9,25 @@
 //!
 //! Disabled (no-op) unless a PostHog project key is baked in at build time via
 //! `QUORUM_POSTHOG_KEY`, mirroring the Sentry DSN — dev and unconfigured builds
-//! send nothing. Identity (see [`Identity`]) is a salted hash of the OS machine
-//! id, so a reinstall that wipes the app data stays the same PostHog person —
-//! never the account email, and a random UUID where the OS has no machine id.
-//! An install from before the machine id is merged onto it once with
-//! [`adopt_machine_id`]. The install date lives in a file under `~/.fletch`
-//! ([`installed_at_path`]) rather than in the app-data DB, so it too survives a
-//! reinstall. Event properties carry only categorical values, never paths, repo
-//! names, branches, or prompts.
+//! send nothing. Identity (see [`Identity`]) is a random UUID: derived from
+//! nothing, so it says nothing about the machine or the person and nobody else
+//! can recompute it. It lives in a file under `~/.fletch`
+//! ([`distinct_id_path`]) beside the install date ([`installed_at_path`])
+//! rather than only in the app-data DB, so a reinstall that wipes the app data
+//! stays the same PostHog person; deleting `~/.fletch` starts a new one. Event
+//! properties carry only categorical values, never paths, repo names, branches,
+//! or prompts; a model is named only when it is a public one ([`model_label`]).
+//! Every event asks PostHog not to geolocate the sender (`$geoip_disable`).
+//!
+//! Three things can keep an event from leaving, all checked in [`track`]:
+//!
+//! * **the opt-out** — the Settings toggle ([`set_enabled`]);
+//! * **the environment** — `DO_NOT_TRACK` or `FLETCH_DO_NOT_TRACK`
+//!   ([`env_opt_out`]), which no setting can override;
+//! * **the disclosure** — on a fresh install events are held in memory until
+//!   the user has left the welcome screen that discloses them
+//!   ([`mark_disclosed`]), and are dropped if they opted out there or quit
+//!   first.
 //!
 //! Besides the events callers raise, [`start_heartbeat`] sends `app_heartbeat`
 //! once per UTC day the app stays running after the day it was opened, so a
@@ -41,32 +52,45 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
+use parking_lot::Mutex;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 use tokio::time::MissedTickBehavior;
 
 use crate::database;
-use crate::DbState;
+
+mod model;
+pub use model::model_label;
 
 static TELEMETRY: OnceLock<Telemetry> = OnceLock::new();
 
-/// `settings` key holding the PostHog `distinct_id`.
+/// `settings` key mirroring the PostHog `distinct_id` (see [`Identity::load`]).
 pub const DISTINCT_ID_KEY: &str = "telemetry_distinct_id";
 
-/// Where the install date lives: `~/.fletch/installed_at` (release) or
-/// `~/.fletch/dev/installed_at` (debug), one RFC 3339 timestamp. Under the
-/// Fletch-owned root rather than the app-data dir on purpose: an uninstaller
-/// that sweeps `~/Library/Application Support/<bundle>` leaves `~/.fletch`
-/// alone, so the day count survives the same reinstall the machine id does.
-/// `None` only when there is no home directory to put it in.
-pub fn installed_at_path() -> Option<PathBuf> {
+/// A file of Fletch's own state under `~/.fletch` (`~/.fletch/dev` in a debug
+/// build). Under the Fletch-owned root rather than the app-data dir on
+/// purpose: an uninstaller that sweeps `~/Library/Application Support/<bundle>`
+/// leaves `~/.fletch` alone, so what is kept here survives a reinstall. `None`
+/// only when there is no home directory to put it in.
+fn state_file(leaf: &str) -> Option<PathBuf> {
     Some(
         dirs::home_dir()?
             .join(".fletch")
-            .join(crate::build_state_subpath("installed_at")),
+            .join(crate::build_state_subpath(leaf)),
     )
+}
+
+/// Where the install's random id lives: `~/.fletch/telemetry_id`, one UUID.
+/// Deleting it (with the app data) is how a user starts over as a new person.
+pub fn distinct_id_path() -> Option<PathBuf> {
+    state_file("telemetry_id")
+}
+
+/// Where the install date lives: `~/.fletch/installed_at`, one RFC 3339
+/// timestamp, so the day count survives the same reinstall the id does.
+pub fn installed_at_path() -> Option<PathBuf> {
+    state_file("installed_at")
 }
 
 /// Who this install is to PostHog: the `distinct_id` every event carries, and
@@ -76,45 +100,47 @@ pub fn installed_at_path() -> Option<PathBuf> {
 pub struct Identity {
     pub distinct_id: String,
     pub installed_at: DateTime<Utc>,
-    /// Set while this install still sends as a pre-machine-id UUID on a
-    /// machine that has an id: the id its person should be merged onto. See
-    /// [`adopt_machine_id`].
-    pub machine_id_to_adopt: Option<String>,
 }
 
 impl Identity {
-    /// Read the identity, minting and persisting whatever is missing: the
-    /// `distinct_id` from `settings`, the install date from
-    /// `installed_at_file`.
+    /// Read the identity, minting and persisting whatever is missing.
     ///
-    /// A new install takes the hashed machine id ([`machine_id`]) as its
-    /// `distinct_id`, so a reinstall that wipes the app data lands on the same
-    /// PostHog person instead of counting as a new user. An install that
-    /// already minted a random UUID keeps sending as it — switching the whole
-    /// existing base to a new id at once would count every current user as new
-    /// on the day this ships — and is handed the machine id to adopt instead,
-    /// which [`adopt_machine_id`] merges it onto. Where the OS exposes no
-    /// machine id, a UUID is minted as before.
+    /// The `distinct_id` is a random UUID kept in two places: `id_file`, which
+    /// survives a reinstall, and `settings`, which holds it where the file
+    /// cannot be written. The file wins; either restores the other.
+    ///
+    /// Only a UUID is accepted from either. Releases 0.8.x stored a hash of
+    /// the OS machine id here: that is not a UUID, so such an install mints a
+    /// fresh random id and the hash is overwritten and never sent again. The
+    /// two are deliberately not linked on PostHog — an alias would tie the new
+    /// id to the hardware for good — so that install reads as a new person
+    /// from here on, with its true age still on every event as
+    /// `days_since_install`.
     ///
     /// `installed_at` falls back to the birth time of `db_path` for installs
     /// that predate the file — the DB is created on first launch, so on a
     /// filesystem that records one, that is the install date — and to now
     /// elsewhere. A file that cannot be written is not an error: the next
     /// launch derives the same value again.
-    pub fn load(conn: &Connection, db_path: &Path, installed_at_file: &Path) -> Self {
-        let machine = machine_id();
-        let (distinct_id, machine_id_to_adopt) = match database::get_setting(conn, DISTINCT_ID_KEY)
-        {
-            Some(id) if !id.trim().is_empty() => {
-                let adopt = machine.filter(|m| *m != id);
-                (id, adopt)
-            }
-            _ => {
-                let id = machine.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                let _ = database::set_setting(conn, DISTINCT_ID_KEY, &id);
-                (id, None)
-            }
-        };
+    pub fn load(
+        conn: &Connection,
+        db_path: &Path,
+        id_file: &Path,
+        installed_at_file: &Path,
+    ) -> Self {
+        let on_file = read_random_id(id_file);
+        let stored = database::get_setting(conn, DISTINCT_ID_KEY);
+        let distinct_id = on_file
+            .clone()
+            .or_else(|| stored.as_deref().and_then(as_random_id))
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if on_file.as_deref() != Some(distinct_id.as_str()) {
+            write_state(id_file, &distinct_id);
+        }
+        if stored.as_deref() != Some(distinct_id.as_str()) {
+            let _ = database::set_setting(conn, DISTINCT_ID_KEY, &distinct_id);
+        }
+
         let installed_at = match std::fs::read_to_string(installed_at_file)
             .ok()
             .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
@@ -125,58 +151,51 @@ impl Identity {
                     .and_then(|m| m.created())
                     .map(DateTime::<Utc>::from)
                     .unwrap_or_else(|_| Utc::now());
-                if let Some(parent) = installed_at_file.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(installed_at_file, format!("{}\n", born.to_rfc3339()));
+                write_state(installed_at_file, &born.to_rfc3339());
                 born
             }
         };
         Self {
             distinct_id,
             installed_at,
-            machine_id_to_adopt,
         }
     }
 }
 
-/// Merge this install's pre-machine-id person onto its machine id on PostHog,
-/// then record the machine id as the `distinct_id` every later launch sends as.
-/// No-op unless `identity` carries a machine id to adopt.
-///
-/// This process keeps sending as the UUID: PostHog attributes both ids to one
-/// person once the `$create_alias` lands, so nothing is split, and the live
-/// identity never has to change under running senders. The stored id flips only
-/// after the endpoint accepted the alias, so a dropped request leaves the
-/// install exactly where it was, to try again next launch. Consent is honoured:
-/// an opted-out install sends no alias and keeps its UUID.
-pub fn adopt_machine_id(db: DbState, identity: &Identity) {
-    let Some(machine_id) = identity.machine_id_to_adopt.clone() else {
-        return;
-    };
-    let Some(tel) = TELEMETRY.get() else { return };
-    if !tel.enabled.load(Ordering::Relaxed) {
-        return;
-    }
-    let body = alias_body(tel, &machine_id);
-    let guard = InflightGuard::register(tel);
-    crate::host::spawn(async move {
-        let _guard = guard;
-        match post(tel, body).await {
-            Ok(()) => {
-                let _ = database::set_setting(&db.lock(), DISTINCT_ID_KEY, &machine_id);
-                tracing::info!("telemetry: install merged onto its machine id");
-            }
-            Err(e) => tracing::debug!(error = %e, "telemetry: alias not sent"),
-        }
-    });
+/// `value` as an install id, if it is one: a UUID, in its canonical form.
+/// Anything else — notably the machine-id hash older releases stored — is not.
+fn as_random_id(value: &str) -> Option<String> {
+    uuid::Uuid::parse_str(value.trim())
+        .ok()
+        .map(|id| id.to_string())
 }
 
-/// PostHog's `$create_alias`: `distinct_id` is the person with the history
-/// (our UUID), `alias` the id to fold into it (the machine id). The super-props
-/// ride along like on any event; PostHog ignores what it does not read.
-fn alias_body(tel: &Telemetry, alias: &str) -> Value {
-    build_body(tel, "$create_alias", json!({ "alias": alias }))
+fn read_random_id(file: &Path) -> Option<String> {
+    as_random_id(&std::fs::read_to_string(file).ok()?)
+}
+
+/// Write one line of state, creating the directory. Best-effort: every reader
+/// has a fallback for a file that is not there.
+fn write_state(file: &Path, value: &str) {
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(file, format!("{value}\n"));
+}
+
+/// Whether the environment asks for nothing to be reported: `DO_NOT_TRACK`
+/// (the cross-tool convention) or `FLETCH_DO_NOT_TRACK`, set to anything but
+/// empty, `0` or `false`. It covers usage events and crash reports alike, and
+/// wins over the Settings toggles — it can turn reporting off, never on.
+pub fn env_opt_out() -> bool {
+    ["DO_NOT_TRACK", "FLETCH_DO_NOT_TRACK"]
+        .iter()
+        .any(|name| std::env::var(name).is_ok_and(|value| asks_not_to_track(&value)))
+}
+
+fn asks_not_to_track(value: &str) -> bool {
+    let value = value.trim();
+    !(value.is_empty() || value == "0" || value.eq_ignore_ascii_case("false"))
 }
 
 /// How often the heartbeat loop looks at the calendar. Coarse on purpose: the
@@ -188,9 +207,8 @@ const HEARTBEAT_POLL: Duration = Duration::from_secs(15 * 60);
 /// the day after the one it was started on (that day already has its
 /// `app_opened`). Idempotent; a no-op in an unconfigured build.
 ///
-/// Call it from where `app_opened` is sent, so the heartbeat sits behind the
-/// same gate: on a fresh install `app_opened` waits for the data-sharing
-/// disclosure, and the heartbeat must not run ahead of it.
+/// Its events go through [`track`] like any other, so on a fresh install they
+/// are held for the disclosure with the rest.
 pub fn start_heartbeat() {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if STARTED.swap(true, Ordering::SeqCst) || TELEMETRY.get().is_none() {
@@ -219,23 +237,6 @@ fn heartbeat_due(last_sent: NaiveDate, today: NaiveDate) -> bool {
     today != last_sent
 }
 
-/// A stable, pseudonymous id for this machine: SHA-256 of the OS machine id
-/// (`IOPlatformUUID` on macOS, `/etc/machine-id` on Linux, `MachineGuid` on
-/// Windows) under a Fletch-only prefix, so the raw hardware id never leaves the
-/// machine and the value cannot be joined with another product's. `None` where
-/// the OS exposes no machine id (a minimal container, say).
-pub fn machine_id() -> Option<String> {
-    let raw = machine_uid::get().ok()?;
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let mut hasher = Sha256::new();
-    hasher.update(b"fletch-telemetry:");
-    hasher.update(raw.as_bytes());
-    Some(format!("{:x}", hasher.finalize()))
-}
-
 /// Whole days between the install and `now`, never negative (a clock set back
 /// past the install date reads as day 0 rather than as nonsense).
 fn days_since(installed_at: DateTime<Utc>, now: DateTime<Utc>) -> i64 {
@@ -250,6 +251,9 @@ struct Telemetry {
     /// Properties attached to every event (app version, channel, os, arch).
     super_props: Map<String, Value>,
     enabled: AtomicBool,
+    /// Events raised before the disclosure was passed, oldest first; `None`
+    /// once it has been ([`mark_disclosed`]) and events go straight out.
+    held: Mutex<Option<Vec<Value>>>,
     client: reqwest::Client,
     /// Count of send tasks still in flight, so `flush` can wait for them on
     /// shutdown instead of letting the runtime cancel them mid-request.
@@ -290,13 +294,14 @@ fn os_version() -> Option<String> {
 
 /// Initialize the global pipeline. No-op when no PostHog key is baked in, or if
 /// already initialized. `identity` is the install's persisted [`Identity`];
-/// `enabled` is the persisted opt-out consent flag.
+/// `enabled` is the persisted opt-out consent flag. Events are held until
+/// [`mark_disclosed`], which an install that is already past its onboarding
+/// calls right away.
 pub fn init(identity: Identity, enabled: bool, version: String) {
     let Some(api_key) = api_key() else { return };
     let Identity {
         distinct_id,
         installed_at,
-        ..
     } = identity;
 
     let mut super_props = Map::new();
@@ -314,6 +319,9 @@ pub fn init(identity: Identity, enabled: bool, version: String) {
     if let Some(v) = os_version() {
         super_props.insert("os_version".into(), json!(v));
     }
+    // The request's address is all PostHog could place the sender by; tell it
+    // not to. (Whether the address itself is stored is a project setting.)
+    super_props.insert("$geoip_disable".into(), json!(true));
 
     let _ = TELEMETRY.set(Telemetry {
         api_key,
@@ -321,7 +329,8 @@ pub fn init(identity: Identity, enabled: bool, version: String) {
         distinct_id,
         installed_at,
         super_props,
-        enabled: AtomicBool::new(enabled),
+        enabled: AtomicBool::new(enabled && !env_opt_out()),
+        held: Mutex::new(Some(Vec::new())),
         client: reqwest::Client::new(),
         inflight: AtomicUsize::new(0),
         idle: Notify::new(),
@@ -349,7 +358,7 @@ fn build_body(tel: &Telemetry, event: &str, props: Value) -> Value {
 
 /// The capture body for a feedback submission: the super-props and the
 /// caller's props under a **throwaway** identity. A fresh random id per
-/// submission, never the install's machine id, and no `days_since_install`;
+/// submission, never the install's own id, and no `days_since_install`;
 /// `$process_person_profile: false` tells PostHog to keep it a personless event
 /// rather than mint a person for the id. Feedback is sent regardless of the
 /// analytics opt-out, so it must carry nothing that could identify the install
@@ -437,22 +446,75 @@ pub fn is_enabled() -> bool {
         .is_some_and(|tel| tel.enabled.load(Ordering::Relaxed))
 }
 
-/// Record an event. No-op when telemetry is uninitialized or consent is off.
-/// Sends fire-and-forget so the caller never blocks on the network.
+/// The most events kept while the disclosure is pending. Onboarding raises a
+/// handful; the cap only bounds an app left on its welcome screen for weeks.
+const MAX_HELD: usize = 64;
+
+impl Telemetry {
+    /// Keep `body` back while the disclosure is pending. Returns it when it may
+    /// go out now.
+    fn hold(&self, body: Value) -> Option<Value> {
+        match self.held.lock().as_mut() {
+            Some(queue) => {
+                if queue.len() < MAX_HELD {
+                    queue.push(body);
+                }
+                None
+            }
+            None => Some(body),
+        }
+    }
+
+    /// Stop holding. Returns what was held, oldest first — nothing if consent
+    /// was withdrawn in the meantime, or on any call after the first.
+    fn release(&self) -> Vec<Value> {
+        let held = self.held.lock().take().unwrap_or_default();
+        if self.enabled.load(Ordering::Relaxed) {
+            held
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// POST `bodies` in order, off the caller's thread. One task for the lot, so
+/// events released together arrive in the order they were raised.
+fn send(tel: &'static Telemetry, bodies: Vec<Value>) {
+    if bodies.is_empty() {
+        return;
+    }
+    let guard = InflightGuard::register(tel);
+    crate::host::spawn(async move {
+        let _guard = guard;
+        for body in bodies {
+            if let Err(e) = post(tel, body).await {
+                tracing::debug!(error = %e, "telemetry: send failed");
+            }
+        }
+    });
+}
+
+/// Record an event. No-op when telemetry is uninitialized or consent is off;
+/// held, not sent, until the disclosure has been passed. Sends fire-and-forget
+/// so the caller never blocks on the network.
 pub fn track(event: &str, props: Value) {
     let Some(tel) = TELEMETRY.get() else { return };
     if !tel.enabled.load(Ordering::Relaxed) {
         return;
     }
+    if let Some(body) = tel.hold(build_body(tel, event, props)) {
+        send(tel, vec![body]);
+    }
+}
 
-    let body = build_body(tel, event, props);
-    let guard = InflightGuard::register(tel);
-    crate::host::spawn(async move {
-        let _guard = guard;
-        if let Err(e) = post(tel, body).await {
-            tracing::debug!(error = %e, "telemetry: send failed");
-        }
-    });
+/// The user has been told what is sent and how to turn it off: release what
+/// was held and send from here on. Called at launch for an install that
+/// finished its onboarding, and when a fresh install leaves the welcome screen.
+/// Idempotent.
+pub fn mark_disclosed() {
+    if let Some(tel) = TELEMETRY.get() {
+        send(tel, tel.release());
+    }
 }
 
 /// Send an event the user explicitly asked to send (feedback), awaiting the
@@ -490,10 +552,13 @@ pub async fn flush(timeout: Duration) {
 }
 
 /// Flip consent live (from the settings toggle). Takes effect on the next
-/// `track` — nothing is buffered, so there's nothing to flush or drop.
+/// `track`; events still held for the disclosure are dropped at release if
+/// consent is off by then. The environment's opt-out is not the toggle's to
+/// undo.
 pub fn set_enabled(enabled: bool) {
     if let Some(tel) = TELEMETRY.get() {
-        tel.enabled.store(enabled, Ordering::Relaxed);
+        tel.enabled
+            .store(enabled && !env_opt_out(), Ordering::Relaxed);
     }
 }
 
@@ -519,71 +584,170 @@ mod tests {
             installed_at,
             super_props: Map::new(),
             enabled: AtomicBool::new(true),
+            held: Mutex::new(Some(Vec::new())),
             client: reqwest::Client::new(),
             inflight: AtomicUsize::new(0),
             idle: Notify::new(),
         }
     }
 
-    /// The install-date file as the app lays it out: a sibling tree of the DB,
-    /// nested the way `~/.fletch/dev/installed_at` is so the parent has to be
-    /// created.
-    fn stamp(dir: &Path) -> PathBuf {
-        dir.join("fletch").join("dev").join("installed_at")
+    /// The state files as the app lays them out: a sibling tree of the DB,
+    /// nested the way `~/.fletch/dev/…` is so the parent has to be created.
+    fn state(dir: &Path, leaf: &str) -> PathBuf {
+        dir.join("fletch").join("dev").join(leaf)
     }
 
-    /// A fresh install is identified by the machine, so a reinstall that wipes
-    /// the DB mints the very same id; only a machine without one gets a UUID.
+    fn stamp(dir: &Path) -> PathBuf {
+        state(dir, "installed_at")
+    }
+
+    fn id_file(dir: &Path) -> PathBuf {
+        state(dir, "telemetry_id")
+    }
+
+    fn load(dir: &Path, db: &Connection) -> Identity {
+        Identity::load(
+            db,
+            &dir.join(database::DB_FILENAME),
+            &id_file(dir),
+            &stamp(dir),
+        )
+    }
+
+    /// A fresh install mints a random id and keeps it in the file and in
+    /// `settings`; every later launch reads the same one back.
     #[test]
-    fn a_fresh_install_takes_the_machine_id() {
+    fn a_fresh_install_mints_a_random_id_and_keeps_it() {
         let (dir, db) = test_db();
-        let db_path = dir.path().join(database::DB_FILENAME);
-        let first = Identity::load(&db.lock(), &db_path, &stamp(dir.path()));
-        match machine_id() {
-            Some(expected) => assert_eq!(first.distinct_id, expected),
-            None => {
-                uuid::Uuid::parse_str(&first.distinct_id)
-                    .expect("a UUID when there is no machine id");
-            }
-        }
-        assert_eq!(first.machine_id_to_adopt, None);
+        let first = load(dir.path(), &db.lock());
+        uuid::Uuid::parse_str(&first.distinct_id).expect("a random UUID");
+        assert_eq!(
+            std::fs::read_to_string(id_file(dir.path())).unwrap().trim(),
+            first.distinct_id
+        );
         assert_eq!(
             database::get_setting(&db.lock(), DISTINCT_ID_KEY).as_deref(),
             Some(first.distinct_id.as_str())
         );
+        assert_eq!(load(dir.path(), &db.lock()), first);
 
-        // Wiping the DB — the reinstall — lands on the same person.
+        // Nothing ties the id to the machine: another install here differs.
+        let (other, other_db) = test_db();
+        assert_ne!(
+            load(other.path(), &other_db.lock()).distinct_id,
+            first.distinct_id
+        );
+    }
+
+    /// The reinstall: the app data (and its DB) is gone, `~/.fletch` is not.
+    /// The install is the same person, and the new DB learns the id.
+    #[test]
+    fn the_id_survives_a_wiped_db() {
+        let (dir, db) = test_db();
+        let first = load(dir.path(), &db.lock());
+
         let (dir2, db2) = test_db();
         let again = Identity::load(
             &db2.lock(),
             &dir2.path().join(database::DB_FILENAME),
-            &stamp(dir2.path()),
+            &id_file(dir.path()),
+            &stamp(dir.path()),
         );
-        if machine_id().is_some() {
-            assert_eq!(again.distinct_id, first.distinct_id);
+        assert_eq!(again.distinct_id, first.distinct_id);
+        assert_eq!(
+            database::get_setting(&db2.lock(), DISTINCT_ID_KEY).as_deref(),
+            Some(first.distinct_id.as_str())
+        );
+    }
+
+    /// An install whose id predates the file keeps it, and the file is written
+    /// from it; so does one whose file cannot be written at all.
+    #[test]
+    fn a_stored_random_id_is_kept_and_restores_the_file() {
+        let (dir, db) = test_db();
+        let legacy = uuid::Uuid::new_v4().to_string();
+        database::set_setting(&db.lock(), DISTINCT_ID_KEY, &legacy).unwrap();
+        assert_eq!(load(dir.path(), &db.lock()).distinct_id, legacy);
+        assert_eq!(
+            std::fs::read_to_string(id_file(dir.path())).unwrap().trim(),
+            legacy
+        );
+
+        // A path under a *file* cannot be created.
+        let (dir2, db2) = test_db();
+        let unwritable = dir2.path().join(database::DB_FILENAME).join("telemetry_id");
+        let db_path = dir2.path().join(database::DB_FILENAME);
+        let first = Identity::load(&db2.lock(), &db_path, &unwritable, &stamp(dir2.path()));
+        let second = Identity::load(&db2.lock(), &db_path, &unwritable, &stamp(dir2.path()));
+        assert_eq!(second.distinct_id, first.distinct_id);
+    }
+
+    /// The machine-id hash older releases stored is not an install id: it is
+    /// replaced by a random one, in `settings` too, and never read again.
+    #[test]
+    fn a_stored_machine_hash_is_replaced_by_a_random_id() {
+        let (dir, db) = test_db();
+        let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        database::set_setting(&db.lock(), DISTINCT_ID_KEY, hash).unwrap();
+        let id = load(dir.path(), &db.lock());
+        assert_ne!(id.distinct_id, hash);
+        uuid::Uuid::parse_str(&id.distinct_id).expect("a random UUID");
+        assert_eq!(
+            database::get_setting(&db.lock(), DISTINCT_ID_KEY).as_deref(),
+            Some(id.distinct_id.as_str())
+        );
+
+        // A file holding anything but a UUID is no better.
+        std::fs::write(id_file(dir.path()), format!("{hash}\n")).unwrap();
+        database::set_setting(&db.lock(), DISTINCT_ID_KEY, hash).unwrap();
+        let again = load(dir.path(), &db.lock());
+        assert_ne!(again.distinct_id, hash);
+        assert_eq!(
+            std::fs::read_to_string(id_file(dir.path())).unwrap().trim(),
+            again.distinct_id
+        );
+    }
+
+    #[test]
+    fn the_environment_opts_out_on_any_value_but_empty_zero_or_false() {
+        for value in ["1", "true", "yes", " 1 "] {
+            assert!(asks_not_to_track(value), "{value:?}");
+        }
+        for value in ["", " ", "0", "false", "FALSE"] {
+            assert!(!asks_not_to_track(value), "{value:?}");
         }
     }
 
-    /// An install that already has an id keeps sending as it — nobody in the
-    /// existing base becomes a new user on the day the machine id ships — and
-    /// is handed the machine id to merge onto.
+    /// Before the disclosure nothing goes out: events queue in order and are
+    /// handed back together, once.
     #[test]
-    fn an_existing_install_keeps_its_uuid_and_adopts_the_machine_id() {
-        let (dir, db) = test_db();
-        database::set_setting(&db.lock(), DISTINCT_ID_KEY, "legacy-uuid").unwrap();
-        let db_path = dir.path().join(database::DB_FILENAME);
-        let id = Identity::load(&db.lock(), &db_path, &stamp(dir.path()));
-        assert_eq!(id.distinct_id, "legacy-uuid");
-        assert_eq!(id.machine_id_to_adopt, machine_id());
+    fn events_are_held_until_the_disclosure_and_released_once_in_order() {
+        let tel = telemetry(Utc::now());
+        assert_eq!(tel.hold(json!("first")), None);
+        assert_eq!(tel.hold(json!("second")), None);
+        assert_eq!(tel.release(), vec![json!("first"), json!("second")]);
+        assert_eq!(tel.release(), Vec::<Value>::new());
+        // From here on an event passes straight through.
+        assert_eq!(tel.hold(json!("third")), Some(json!("third")));
+    }
 
-        // Once the alias landed and the machine id is the stored id, there is
-        // nothing left to adopt.
-        if let Some(m) = machine_id() {
-            database::set_setting(&db.lock(), DISTINCT_ID_KEY, &m).unwrap();
-            let id = Identity::load(&db.lock(), &db_path, &stamp(dir.path()));
-            assert_eq!(id.distinct_id, m);
-            assert_eq!(id.machine_id_to_adopt, None);
+    /// Opting out on the welcome screen drops what was held rather than
+    /// sending it on the way past.
+    #[test]
+    fn held_events_are_dropped_when_consent_is_off_at_the_disclosure() {
+        let tel = telemetry(Utc::now());
+        assert_eq!(tel.hold(json!("held")), None);
+        tel.enabled.store(false, Ordering::Relaxed);
+        assert_eq!(tel.release(), Vec::<Value>::new());
+    }
+
+    #[test]
+    fn the_hold_is_bounded() {
+        let tel = telemetry(Utc::now());
+        for n in 0..MAX_HELD + 10 {
+            tel.hold(json!(n));
         }
+        assert_eq!(tel.release().len(), MAX_HELD);
     }
 
     /// The install date is minted once, written to the file, and read back
@@ -594,7 +758,7 @@ mod tests {
         let db_path = dir.path().join(database::DB_FILENAME);
         let file = stamp(dir.path());
         let before = Utc::now();
-        let first = Identity::load(&db.lock(), &db_path, &file);
+        let first = Identity::load(&db.lock(), &db_path, &id_file(dir.path()), &file);
         let after = Utc::now();
         // The DB was just created, so its birth time and "now" agree to within
         // the test's own runtime (a filesystem may round to the second).
@@ -605,12 +769,17 @@ mod tests {
             first.installed_at.to_rfc3339()
         );
 
-        let second = Identity::load(&db.lock(), &db_path, &file);
+        let second = Identity::load(&db.lock(), &db_path, &id_file(dir.path()), &file);
         assert_eq!(second.installed_at, first.installed_at);
 
         // A reinstall: new DB, same file.
         let (dir2, db2) = test_db();
-        let third = Identity::load(&db2.lock(), &dir2.path().join(database::DB_FILENAME), &file);
+        let third = Identity::load(
+            &db2.lock(),
+            &dir2.path().join(database::DB_FILENAME),
+            &id_file(dir2.path()),
+            &file,
+        );
         assert_eq!(third.installed_at, first.installed_at);
     }
 
@@ -621,7 +790,7 @@ mod tests {
         let file = stamp(dir.path());
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "2024-03-01T12:00:00+00:00\n").unwrap();
-        let id = Identity::load(&db.lock(), &dir.path().join(database::DB_FILENAME), &file);
+        let id = load(dir.path(), &db.lock());
         assert_eq!(id.installed_at.to_rfc3339(), "2024-03-01T12:00:00+00:00");
     }
 
@@ -634,19 +803,13 @@ mod tests {
         let before = Utc::now();
         // A path under a *file* cannot be created.
         let unwritable = dir.path().join(database::DB_FILENAME).join("installed_at");
-        let id = Identity::load(&db.lock(), &dir.path().join("nope.db"), &unwritable);
+        let id = Identity::load(
+            &db.lock(),
+            &dir.path().join("nope.db"),
+            &id_file(dir.path()),
+            &unwritable,
+        );
         assert!(id.installed_at >= before && id.installed_at <= Utc::now());
-    }
-
-    /// The alias names the UUID as the person and the machine id as the alias
-    /// to fold into it — the direction PostHog merges in.
-    #[test]
-    fn the_alias_folds_the_machine_id_into_the_uuid_person() {
-        let tel = telemetry(Utc::now());
-        let body = alias_body(&tel, "machine");
-        assert_eq!(body["event"], "$create_alias");
-        assert_eq!(body["properties"]["distinct_id"], "person");
-        assert_eq!(body["properties"]["alias"], "machine");
     }
 
     /// Feedback goes out regardless of the opt-out, so it must carry nothing

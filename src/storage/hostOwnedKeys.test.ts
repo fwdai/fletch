@@ -127,6 +127,7 @@ describe("host-owned settings", () => {
       "github_token",
       "linear_token",
       "telemetry_enabled",
+      "crash_reports_enabled",
       "telemetry_distinct_id",
       "remote.enabled",
       "theme",

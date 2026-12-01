@@ -170,7 +170,7 @@ pub(super) fn turn_completed_props(
     json!({
         "provider": provider,
         "provider_version": provider_version,
-        "model": model,
+        "model": model.map(crate::telemetry::model_label),
         "duration_ms": turn.duration_ms,
         "record_count": turn.record_count,
         "errored": errored,
