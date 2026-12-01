@@ -1,6 +1,8 @@
 // The two consent switches and the disclosure reach the backend strictly in
-// the order the user made them. The disclosure releases what was held for it,
-// so one that overtook an opt-out would send what the user had just declined.
+// the order the user made them, and the disclosure carries the two choices
+// itself: it releases what was held for it, so it must never act on a choice
+// the user had just withdrawn — whether the switch's own write was slow or
+// failed outright.
 
 import { describe, expect, it, vi } from "vitest";
 import { create } from "zustand";
@@ -26,16 +28,21 @@ function makeStore() {
   const api = {
     setTelemetryEnabled: vi.fn<(enabled: boolean) => Promise<void>>(),
     setCrashReportsEnabled: vi.fn<(enabled: boolean) => Promise<void>>(),
-    dataSharingDisclosed: vi.fn(() => Promise.resolve()),
+    dataSharingDisclosed: vi.fn<(choices: { usage: boolean; crashes: boolean }) => Promise<void>>(
+      () => Promise.resolve(),
+    ),
   };
   const store = create<AppState>()(
     (set, get) => ({ ...createAccountSlice(set, get, { api } as unknown as Engine) }) as AppState,
   );
+  // The slice's defaults — both reports on — plus the one field of another
+  // slice it writes to.
+  store.setState({ lastError: null });
   return { api, store };
 }
 
 describe("consent writes", () => {
-  it("hold the disclosure back until an opt-out before it has been written", async () => {
+  it("hold the disclosure back until the switches before it have been written", async () => {
     const { api, store } = makeStore();
     const usage = deferred();
     const crashes = deferred();
@@ -59,7 +66,7 @@ describe("consent writes", () => {
 
     crashes.resolve();
     await settle();
-    expect(api.dataSharingDisclosed).toHaveBeenCalledTimes(1);
+    expect(api.dataSharingDisclosed.mock.calls).toEqual([[{ usage: false, crashes: false }]]);
   });
 
   it("send a switch flipped twice in the order it was flipped", async () => {
@@ -77,15 +84,27 @@ describe("consent writes", () => {
     expect(api.setTelemetryEnabled.mock.calls).toEqual([[false], [true]]);
   });
 
-  it("carry on after a write the backend refused", async () => {
+  // The opt-out's own write never reached the backend, which therefore still
+  // holds its default: on. The disclosure must not release on the strength of
+  // that — it hands over the choice itself, for the backend to apply first.
+  it("carry a refused opt-out in the disclosure, and report the refusal", async () => {
     const { api, store } = makeStore();
-    const refused = deferred();
-    api.setTelemetryEnabled.mockReturnValue(refused.promise);
+    api.setTelemetryEnabled.mockRejectedValue(new Error("database is locked"));
 
     store.getState().setTelemetryEnabled(false);
     store.getState().dataSharingDisclosed();
-    refused.reject(new Error("no"));
     await settle();
-    expect(api.dataSharingDisclosed).toHaveBeenCalledTimes(1);
+
+    expect(api.dataSharingDisclosed.mock.calls).toEqual([[{ usage: false, crashes: true }]]);
+    expect(store.getState().lastError).toContain("database is locked");
+  });
+
+  it("report a disclosure the backend refused", async () => {
+    const { api, store } = makeStore();
+    api.dataSharingDisclosed.mockRejectedValue(new Error("disk full"));
+
+    store.getState().dataSharingDisclosed();
+    await settle();
+    expect(store.getState().lastError).toContain("disk full");
   });
 });

@@ -29,12 +29,15 @@ export const miscApi = {
   // updates the live sleep assertion.
   setKeepAwakeOnPower: (enabled: boolean) =>
     invokeLocal<void>("set_keep_awake_on_power", { enabled }),
-  // A fresh install has left the welcome screen, which carries the
-  // data-sharing disclosure: the backend releases the events it was holding
-  // and lets crash reports through. Idempotent. See `data_sharing_disclosed`
-  // (Rust). Call it through the store's `dataSharingDisclosed`, which sends it
-  // only after the consent switches flipped before it have been written.
-  dataSharingDisclosed: () => invokeLocal<void>("data_sharing_disclosed"),
+  /** A fresh install has left the welcome screen, which carries the
+   *  data-sharing disclosure, with these two choices made on it. The backend
+   *  stores both and only then releases the events it was holding and lets
+   *  crash reports through, each subject to its choice; if it cannot store
+   *  them it rejects and releases nothing. Idempotent. Call it through the
+   *  store's `dataSharingDisclosed`, which keeps it in order with the
+   *  switches. See `data_sharing_disclosed` (Rust). */
+  dataSharingDisclosed: (choices: { usage: boolean; crashes: boolean }) =>
+    invokeLocal<void>("data_sharing_disclosed", choices),
   // Raise a renderer-observed product event. Don't call this directly — go
   // through the typed `track()` in `@/util/track`, which is the gate that keeps
   // event names and property shapes honest.

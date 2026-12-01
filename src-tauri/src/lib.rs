@@ -323,9 +323,6 @@ fn db_error_message(err: &crate::error::Error) -> (&'static str, String) {
 /// opposite — because it preserves into a live db, where the legacy main name is
 /// its re-run sentinel and quarantine can't help once the main file exists.)
 fn move_db_aside(data_dir: &std::path::Path) -> crate::error::Result<()> {
-    // The crash-report gate spoke for the database being replaced; the fresh
-    // one has agreed to nothing until boot has read it.
-    crash_reports::record(false);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -514,22 +511,43 @@ fn sync_crash_reports(conn: &rusqlite::Connection) {
 
 /// The disclosure has been passed: release the usage events held for it and
 /// let crash reports through, each subject to its own switch. Idempotent.
-fn disclosure_passed(db: &DbState) {
+fn disclosure_passed(conn: &rusqlite::Connection) {
     DISCLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
     telemetry::mark_disclosed();
-    sync_crash_reports(&db.lock());
+    sync_crash_reports(conn);
 }
 
 /// The frontend's signal that a fresh install has left the welcome screen —
-/// "Get started" or the ✕ — having been shown what is sent and the switches
-/// that turn it off. Everything raised before this was held in memory
-/// (`telemetry::track`); an app quit on the welcome screen sent nothing.
+/// "Get started" or the ✕ — having been shown what is sent and the two
+/// switches that turn it off, with the choice made on each. Everything raised
+/// before this was held in memory (`telemetry::track`); an app quit on the
+/// welcome screen sent nothing.
 ///
-/// Safe to call spuriously: the belt-and-braces call from `closeOnboarding` and
-/// an onboarding replay are no-ops.
+/// The choices arrive with the signal, and are stored and put into effect
+/// under one hold of the database before anything is released, so what leaves
+/// can only be what these two answers allow — whatever became of the
+/// switches' own writes on the way here. A choice that cannot be stored fails
+/// the command with nothing released and the gate still shut.
+///
+/// Safe to call again with the same answers: the belt-and-braces call from
+/// `closeOnboarding` finds nothing left to release.
 #[tauri::command]
-fn data_sharing_disclosed(state: tauri::State<'_, DbState>) {
-    disclosure_passed(&state);
+fn data_sharing_disclosed(
+    usage: bool,
+    crashes: bool,
+    state: tauri::State<'_, DbState>,
+) -> Result<(), String> {
+    let conn = state.lock();
+    for (key, enabled) in [
+        ("telemetry_enabled", usage),
+        (crash_reports::SETTING, crashes),
+    ] {
+        database::set_setting(&conn, key, if enabled { "true" } else { "false" })
+            .map_err(|e| e.to_string())?;
+    }
+    telemetry::set_enabled(usage);
+    disclosure_passed(&conn);
+    Ok(())
 }
 
 /// Emit a product event raised by the renderer — the onboarding funnel and the
@@ -877,7 +895,7 @@ fn finish_boot(app: &tauri::AppHandle, engine: host::Engine, data_dir: &std::pat
     // every crash report — is held until the user leaves the welcome screen
     // that carries it (the `data_sharing_disclosed` command).
     if onboarding_complete {
-        disclosure_passed(&db);
+        disclosure_passed(&db.lock());
     } else {
         sync_crash_reports(&db.lock());
     }

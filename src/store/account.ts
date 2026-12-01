@@ -57,9 +57,9 @@ export interface AccountSlice {
   setTelemetryEnabled: (enabled: boolean) => void;
   setCrashReportsEnabled: (enabled: boolean) => void;
   /** A fresh install has left the welcome screen, which carries the
-   *  data-sharing disclosure and its two switches: tell the backend, which
-   *  releases what it was holding. Sent only after every switch flipped before
-   *  it has been written, so a box cleared on the way out is honoured. */
+   *  data-sharing disclosure and its two switches: hand the backend the two
+   *  choices as they stand, which it stores and acts on in one step before
+   *  releasing anything it was holding. */
   dataSharingDisclosed: () => void;
   setKeepAwakeOnPower: (enabled: boolean) => void;
   setCodeIndexingEnabled: (enabled: boolean) => void;
@@ -73,12 +73,17 @@ export interface AccountSlice {
 export const createAccountSlice: SliceCreator<AccountSlice> = (set, get, { api }) => {
   // The two consent switches and the disclosure reach the backend one at a
   // time, each only once the one before it has been answered. Sent side by
-  // side their order there is not guaranteed, and the order is the meaning: a
-  // disclosure that overtook "off" would release what the user just declined,
-  // and an "on" that overtook a later "off" would leave reporting on.
+  // side their order there is not guaranteed, and the order is the meaning: an
+  // "on" that overtook a later "off" would leave reporting on, and a stale
+  // switch landing after the disclosure would undo the choices it carried.
+  //
+  // A write the backend refused is reported, never passed over in silence: the
+  // switch on screen would otherwise claim a choice that is not in effect.
   let consentWrites: Promise<void> = Promise.resolve();
   const inOrder = (write: () => Promise<void>) => {
-    consentWrites = consentWrites.then(write).catch(() => {});
+    consentWrites = consentWrites.then(write).catch((e) => {
+      set({ lastError: `Couldn't save your data-sharing choice: ${e}` });
+    });
   };
   return {
     account: null,
@@ -154,7 +159,17 @@ export const createAccountSlice: SliceCreator<AccountSlice> = (set, get, { api }
       set({ crashReportsEnabled: enabled });
       inOrder(() => api.setCrashReportsEnabled(enabled));
     },
-    dataSharingDisclosed: () => inOrder(() => api.dataSharingDisclosed()),
+    dataSharingDisclosed: () => {
+      // The choices as they stand at this moment — the click that left the
+      // welcome screen — and not whatever an earlier write managed to store:
+      // the backend applies these itself, so a switch write that failed on
+      // the way cannot leave it releasing what the user declined.
+      const choices = {
+        usage: get().telemetryEnabled,
+        crashes: get().crashReportsEnabled,
+      };
+      inOrder(() => api.dataSharingDisclosed(choices));
+    },
     setKeepAwakeOnPower: (enabled) => {
       set({ keepAwakeOnPower: enabled });
       // The backend command persists `keep_awake_on_power` and updates the live
