@@ -701,7 +701,7 @@ impl Supervisor {
             "agent_spawned",
             serde_json::json!({
                 "provider": record.provider,
-                "model": record.model,
+                "model": record.model.as_deref().map(crate::telemetry::model_label),
                 "effort": record.effort,
             }),
         );

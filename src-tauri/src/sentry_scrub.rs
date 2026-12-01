@@ -1,11 +1,10 @@
 //! Scrubs Sentry payloads to a privacy-safe shape before they leave the machine.
 //!
-//! Crash/error reporting stays on regardless of the product-telemetry opt-out
-//! (see the comment above `sentry::init` in `lib.rs`), so the burden falls on the
-//! *payload*: a Sentry event must never carry a filesystem path, an argv (which
-//! can embed the user's prompt text), a repo/branch name, or a raw error string
-//! (an `io::Error` embeds the path it failed on). We enforce that with an
-//! **allowlist, not a blocklist**.
+//! Whether a report is sent at all is the user's switch (`crash_reports`); this
+//! is what one may carry when it is. A Sentry event must never carry a
+//! filesystem path, an argv (which can embed the user's prompt text), a
+//! repo/branch name, or a raw error string (an `io::Error` embeds the path it
+//! failed on). We enforce that with an **allowlist, not a blocklist**.
 //!
 //! The invariant that makes an allowlist sufficient: every `tracing` call in this
 //! codebase puts dynamic data in *structured fields* and keeps the log *message*

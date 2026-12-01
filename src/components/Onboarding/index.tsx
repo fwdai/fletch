@@ -44,13 +44,12 @@ export function Onboarding() {
     return () => window.clearTimeout(id);
   }, [idx]);
 
-  // On a fresh install the backend defers the first `app_opened` to here: the
-  // welcome carries the data-sharing disclosure, so this is the earliest point
-  // at which telemetry has been disclosed. Only on a real first run: an
-  // already-onboarded user got their `app_opened` at launch. (`send_app_opened`
-  // in Rust also collapses repeats, which covers StrictMode's double-mount.)
-  useEffect(() => {
-    if (firstRun) void api.trackAppOpened();
+  // On a fresh install the backend holds every event — these included — until
+  // the welcome, which carries the data-sharing disclosure and its switches,
+  // has been left: "Get started" or the ✕. Quitting on the welcome sends
+  // nothing. A replay is past all that, and the call is a no-op.
+  const disclosed = useCallback(() => {
+    if (firstRun) void api.dataSharingDisclosed();
   }, [firstRun, api]);
 
   // The funnel: one event per screen, plus the terminal event below.
@@ -71,7 +70,10 @@ export function Onboarding() {
     },
     [idx],
   );
-  const start = useCallback(() => go(1), [go]);
+  const start = useCallback(() => {
+    disclosed();
+    go(1);
+  }, [disclosed, go]);
 
   // The checks run from mount; agent probing polls while the pre-flight is up
   // so an install finishing lights its row up without a manual re-check.
@@ -118,9 +120,18 @@ export function Onboarding() {
           track("onboarding_abandoned", { step: screen, first_run: firstRun });
         }
       }
+      disclosed();
       closeOnboarding();
     },
-    [closeOnboarding, screen, firstRun, setup.gitReady, setup.ghConnected, setup.detected],
+    [
+      closeOnboarding,
+      disclosed,
+      screen,
+      firstRun,
+      setup.gitReady,
+      setup.ghConnected,
+      setup.detected,
+    ],
   );
   const finish = useCallback(() => leave("completed"), [leave]);
 

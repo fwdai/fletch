@@ -11,6 +11,12 @@ export interface AccountSlice {
   gitIdentity: GitIdentity | null;
   /** Anonymous usage telemetry consent. Opt-out: defaults on. */
   telemetryEnabled: boolean;
+  /** Crash and error report consent. Opt-out: defaults on. Mirrors the
+   *  backend-owned `crash_reports_enabled` setting. */
+  crashReportsEnabled: boolean;
+  /** `DO_NOT_TRACK` is set in the app's environment: neither of the two above
+   *  is in effect, whatever it says. Read once on init. */
+  reportingDisabledByEnv: boolean;
   /** Keep this Mac awake while on external power, so the phone can reach it.
    *  Opt-out: defaults on. Mirrors the backend-owned `keep_awake_on_power`. */
   keepAwakeOnPower: boolean;
@@ -49,6 +55,7 @@ export interface AccountSlice {
    *  and once on init). */
   refreshLinear: () => Promise<void>;
   setTelemetryEnabled: (enabled: boolean) => void;
+  setCrashReportsEnabled: (enabled: boolean) => void;
   setKeepAwakeOnPower: (enabled: boolean) => void;
   setCodeIndexingEnabled: (enabled: boolean) => void;
   setContextLayerEnabled: (enabled: boolean) => void;
@@ -62,6 +69,8 @@ export const createAccountSlice: SliceCreator<AccountSlice> = (set, get, { api }
   account: null,
   gitIdentity: null,
   telemetryEnabled: true,
+  crashReportsEnabled: true,
+  reportingDisabledByEnv: false,
   keepAwakeOnPower: true,
   codeIndexingEnabled: true,
   contextLayerEnabled: false,
@@ -125,6 +134,10 @@ export const createAccountSlice: SliceCreator<AccountSlice> = (set, get, { api }
     // The backend command persists the `telemetry_enabled` setting AND toggles
     // the live pipeline, so we don't also call setSetting here.
     void api.setTelemetryEnabled(enabled);
+  },
+  setCrashReportsEnabled: (enabled) => {
+    set({ crashReportsEnabled: enabled });
+    void api.setCrashReportsEnabled(enabled);
   },
   setKeepAwakeOnPower: (enabled) => {
     set({ keepAwakeOnPower: enabled });

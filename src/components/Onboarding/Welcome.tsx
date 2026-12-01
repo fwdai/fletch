@@ -6,6 +6,7 @@
 import { open as openExternal } from "@tauri-apps/plugin-shell";
 import type { CSSProperties } from "react";
 import { FletchLockup } from "@/components/FletchLockup";
+import { DataSharing } from "./DataSharing";
 
 const TERMS_URL = "https://fletch.sh/terms";
 const PRIVACY_URL = "https://fletch.sh/privacy";
@@ -50,8 +51,7 @@ export function Welcome({ onStart }: { onStart: () => void }) {
         By continuing you agree to the <ExternalLink href={TERMS_URL}>Terms</ExternalLink> and{" "}
         <ExternalLink href={PRIVACY_URL}>Privacy Policy</ExternalLink>. Your code never leaves your
         machine.
-        <br />
-        Anonymous usage stats can be turned off in Settings › General.
+        <DataSharing />
       </p>
     </div>
   );

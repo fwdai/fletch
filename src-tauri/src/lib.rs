@@ -17,6 +17,7 @@ mod appkit_exceptions;
 mod boot;
 mod client;
 mod commands;
+mod crash_reports;
 mod dictation;
 mod editors;
 mod oauth;
@@ -442,6 +443,33 @@ async fn set_telemetry_enabled(
     Ok(())
 }
 
+/// Flip the crash-report consent flag: persist it and bring the gate the
+/// reporters read in line (see `crash_reports`). Local and backend-owned, like
+/// `set_telemetry_enabled`.
+#[tauri::command]
+async fn set_crash_reports_enabled(
+    enabled: bool,
+    state: tauri::State<'_, DbState>,
+) -> Result<(), String> {
+    let conn = state.lock();
+    database::set_setting(
+        &conn,
+        crash_reports::SETTING,
+        if enabled { "true" } else { "false" },
+    )
+    .map_err(|e| e.to_string())?;
+    sync_crash_reports(&conn);
+    Ok(())
+}
+
+/// Whether this process's environment turns all reporting off (`DO_NOT_TRACK`
+/// or `FLETCH_DO_NOT_TRACK`), so the two switches can say why they are off
+/// instead of showing a setting that is not in effect.
+#[tauri::command]
+fn reporting_disabled_by_env() -> bool {
+    telemetry::env_opt_out()
+}
+
 /// Keep this Mac awake while it is on external power, so a paired phone can
 /// reach it between turns. Persists `keep_awake_on_power` and updates the live
 /// activity monitor. Local like `set_telemetry_enabled`: it is about the machine
@@ -464,37 +492,36 @@ async fn set_keep_awake_on_power(
     Ok(())
 }
 
-/// Send `app_opened` at most once per process.
-///
-/// Two callers race for it: `setup` at launch (for an already-onboarded
-/// install) and the `track_app_opened` command when the onboarding overlay
-/// mounts (for a fresh install, where the launch-time send is deferred until
-/// the data-sharing disclosure is on screen). Replaying onboarding from
-/// Settings › Developer puts both in play within one run, so without this flag
-/// that replay would double-count the launch.
-fn send_app_opened() {
-    static SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if SENT.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
-    telemetry::track("app_opened", json!({}));
-    // The daily heartbeat starts behind the same gate as the first
-    // `app_opened`, so it can never run ahead of the disclosure.
-    telemetry::start_heartbeat();
+/// Whether the data-sharing disclosure has been passed: at launch for an
+/// install that finished its onboarding, and from the moment a fresh install
+/// leaves the welcome screen that carries it. Until then nothing is reported.
+static DISCLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Bring the crash-report gate in line with the user's choice. Reports wait
+/// for the disclosure exactly as usage events do.
+fn sync_crash_reports(conn: &rusqlite::Connection) {
+    let wanted = database::get_setting(conn, crash_reports::SETTING).as_deref() != Some("false");
+    crash_reports::record(wanted && DISCLOSED.load(std::sync::atomic::Ordering::SeqCst));
 }
 
-/// Emit the deferred first `app_opened`. The frontend calls this when the
-/// onboarding overlay mounts on a *fresh install* — the welcome step carries
-/// the data-sharing disclosure, so the event lands only once consent has been
-/// disclosed. On a fresh install `setup` skips the launch-time `app_opened`, so
-/// this is the first such event.
+/// The disclosure has been passed: release the usage events held for it and
+/// let crash reports through, each subject to its own switch. Idempotent.
+fn disclosure_passed(db: &DbState) {
+    DISCLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
+    telemetry::mark_disclosed();
+    sync_crash_reports(&db.lock());
+}
+
+/// The frontend's signal that a fresh install has left the welcome screen —
+/// "Get started" or the ✕ — having been shown what is sent and the switches
+/// that turn it off. Everything raised before this was held in memory
+/// (`telemetry::track`); an app quit on the welcome screen sent nothing.
 ///
-/// Safe to call spuriously: `send_app_opened` collapses repeat calls, so a
-/// StrictMode double-mount, the belt-and-braces call from `closeOnboarding`,
-/// and an onboarding replay are all no-ops.
+/// Safe to call spuriously: the belt-and-braces call from `closeOnboarding` and
+/// an onboarding replay are no-ops.
 #[tauri::command]
-fn track_app_opened() {
-    send_app_opened();
+fn data_sharing_disclosed(state: tauri::State<'_, DbState>) {
+    disclosure_passed(&state);
 }
 
 /// Emit a product event raised by the renderer — the onboarding funnel and the
@@ -502,8 +529,9 @@ fn track_app_opened() {
 /// device-flow sign-in abandoned, a project added). Backend-observable events
 /// (`agent_spawned`, `pr_opened`, `turn_completed`) stay in the backend.
 ///
-/// Consent and identity are enforced downstream by `telemetry::track`, so this
-/// is a no-op when the user has opted out.
+/// Consent, identity and the disclosure hold are enforced downstream by
+/// `telemetry::track`, so this is a no-op when the user has opted out, and on a
+/// fresh install the onboarding's own events wait there for the disclosure.
 ///
 /// `props` must stay categorical — counts, enums, booleans. Never pass paths,
 /// repo/branch names, prompts, or raw error strings: the frontend helper
@@ -810,16 +838,17 @@ fn finish_boot(app: &tauri::AppHandle, engine: host::Engine, data_dir: &std::pat
     } = engine;
 
     // Anonymous product telemetry. Read (or mint) the install's identity —
-    // its distinct id and install date — read the opt-out consent flag, and
-    // detect a version change since the last launch — all from `settings`,
-    // before any event fires. No-op in unconfigured builds (no PostHog key
-    // baked in), so dev sends nothing.
+    // its random id and install date — read the opt-out consent flag, and
+    // detect a version change since the last launch, before any event fires.
+    // No-op in unconfigured builds (no PostHog key baked in), so dev sends
+    // nothing.
     let version = app.package_info().version.to_string();
     let (identity, telemetry_enabled, onboarding_complete, prev_version) = {
         let conn = db.lock();
         let identity = telemetry::Identity::load(
             &conn,
             &data_dir.join(database::DB_FILENAME),
+            &telemetry::distinct_id_path().unwrap_or_else(|| data_dir.join("telemetry_id")),
             &telemetry::installed_at_path().unwrap_or_else(|| data_dir.join("installed_at")),
         );
         // Opt-out: anything but an explicit "false" means enabled.
@@ -834,18 +863,18 @@ fn finish_boot(app: &tauri::AppHandle, engine: host::Engine, data_dir: &std::pat
         let _ = database::set_setting(&conn, "last_seen_version", &version);
         (identity, enabled, onboarded, prev)
     };
-    telemetry::init(identity.clone(), telemetry_enabled, version.clone());
-    // An install from before the machine id is merged onto it once; see
-    // `telemetry::adopt_machine_id`. A no-op for everyone else.
-    telemetry::adopt_machine_id(db.clone(), &identity);
-    // On a fresh install the first `app_opened` is deferred until the
-    // onboarding overlay is on screen (see the `track_app_opened`
-    // command) — its welcome step carries the data-sharing disclosure,
-    // so no event is sent before the user has been told. Once onboarded,
-    // every launch reports `app_opened` here as usual.
+    telemetry::init(identity, telemetry_enabled, version.clone());
+    // An onboarded install has seen the data-sharing disclosure, so its
+    // events go straight out. On a fresh install everything below — and
+    // every crash report — is held until the user leaves the welcome screen
+    // that carries it (the `data_sharing_disclosed` command).
     if onboarding_complete {
-        send_app_opened();
+        disclosure_passed(&db);
+    } else {
+        sync_crash_reports(&db.lock());
     }
+    telemetry::track("app_opened", json!({}));
+    telemetry::start_heartbeat();
     if let Some(prev) = prev_version {
         if !prev.is_empty() && prev != version {
             telemetry::track(
@@ -901,22 +930,33 @@ pub fn run() {
     // Error/crash reporting. The DSN is baked in at build time via
     // `QUORUM_SENTRY_DSN` (empty/unset → a disabled, no-op client, so dev and
     // unconfigured builds send nothing). This captures app health — Rust
-    // panics and unhandled frontend errors — not user telemetry, so it is on
-    // regardless of any future data-sharing toggle. `_sentry` must stay bound
-    // for the whole process so the client flushes on exit; `run()` blocks
-    // below, so this scope lives until quit.
+    // panics and unhandled frontend errors — not usage. `_sentry` must stay
+    // bound for the whole process so the client flushes on exit; `run()`
+    // blocks below, so this scope lives until quit.
     //
-    // Because crash reporting is not gated on consent, the payload carries the
-    // privacy burden: `before_send`/`before_breadcrumb` scrub every event and
-    // breadcrumb down to its static message plus a small allowlist of
-    // categorical fields (paths, argv, error strings, hostname, etc. never
+    // Two things decide whether a report leaves. The environment's opt-out
+    // (`DO_NOT_TRACK`) means no client at all, and so no minidump handler
+    // either. Otherwise every event asks `crash_reports::allowed` on its way
+    // out — the user's switch and, on a fresh install, the disclosure — in
+    // `before_send`, which frontend errors and the minidump handler's upload
+    // pass through too.
+    //
+    // What does leave is scrubbed: `before_send`/`before_breadcrumb` cut every
+    // event and breadcrumb down to its static message plus a small allowlist
+    // of categorical fields (paths, argv, error strings, hostname, etc. never
     // egress). See `sentry_scrub` for the invariant and how to allowlist a new
     // field.
     let _sentry = sentry::init((
-        option_env!("QUORUM_SENTRY_DSN").filter(|s| !s.is_empty()),
+        option_env!("QUORUM_SENTRY_DSN").filter(|s| !s.is_empty() && !telemetry::env_opt_out()),
         sentry::ClientOptions {
             release: sentry::release_name!(),
-            before_send: Some(std::sync::Arc::new(sentry_scrub::scrub_event)),
+            before_send: Some(std::sync::Arc::new(
+                |event: sentry::protocol::Event<'static>| {
+                    crash_reports::allowed()
+                        .then(|| sentry_scrub::scrub_event(event))
+                        .flatten()
+                },
+            )),
             before_breadcrumb: Some(std::sync::Arc::new(sentry_scrub::scrub_breadcrumb)),
             ..Default::default()
         },
@@ -1150,8 +1190,10 @@ pub fn run() {
             db_count,
             db_query,
             set_telemetry_enabled,
+            set_crash_reports_enabled,
+            reporting_disabled_by_env,
             set_keep_awake_on_power,
-            track_app_opened,
+            data_sharing_disclosed,
             track_event,
             describe_sandbox_isolation,
             get_publish_confirmation,

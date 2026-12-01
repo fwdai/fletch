@@ -317,7 +317,7 @@
   margin-top: 44px;
 }
 /* two lines at the foot of the stage: the agreement and the local-only
-   promise, then the one opt-out */
+   promise, then the two things that are reported, each with its switch */
 .ob-legal {
   position: absolute;
   left: 0;
@@ -338,6 +338,33 @@
   text-decoration-color: var(--bd-strong);
   text-underline-offset: 2px;
   cursor: pointer;
+}
+.ob-sharing {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 18px;
+  margin-top: 6px;
+}
+.ob-sharing-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-1);
+  cursor: pointer;
+}
+.ob-sharing-choice input {
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+.ob-sharing-choice:has(input:disabled) {
+  color: var(--fg-2);
+  cursor: default;
+}
+.ob-sharing-note {
+  flex-basis: 100%;
 }
 
 /* ── screen 2 · pre-flight ────────────────────────────────────── */
