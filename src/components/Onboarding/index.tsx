@@ -44,11 +44,12 @@ export function Onboarding() {
 
   // On a fresh install the backend holds every event — these included — until
   // the welcome, which carries the data-sharing disclosure and its switches,
-  // has been left: "Get started" or the ✕. Quitting on the welcome sends
-  // nothing. A replay is past all that, and the call is a no-op.
+  // has been left: "Get started" here, or the ✕, which `closeOnboarding`
+  // answers for. Quitting on the welcome sends nothing. A replay is past all
+  // that.
   const dataSharingDisclosed = useAppStore((s) => s.dataSharingDisclosed);
   const disclosed = useCallback(() => {
-    if (firstRun) dataSharingDisclosed();
+    if (firstRun) void dataSharingDisclosed();
   }, [firstRun, dataSharingDisclosed]);
 
   // The funnel: one event per screen, plus the terminal event below.
@@ -119,18 +120,9 @@ export function Onboarding() {
           track("onboarding_abandoned", { step: screen, first_run: firstRun });
         }
       }
-      disclosed();
       closeOnboarding();
     },
-    [
-      closeOnboarding,
-      disclosed,
-      screen,
-      firstRun,
-      setup.gitReady,
-      setup.ghConnected,
-      setup.detected,
-    ],
+    [closeOnboarding, screen, firstRun, setup.gitReady, setup.ghConnected, setup.detected],
   );
   const finish = useCallback(() => leave("completed"), [leave]);
 

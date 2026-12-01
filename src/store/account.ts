@@ -59,8 +59,10 @@ export interface AccountSlice {
   /** A fresh install has left the welcome screen, which carries the
    *  data-sharing disclosure and its two switches: hand the backend the two
    *  choices as they stand, which it stores and acts on in one step before
-   *  releasing anything it was holding. */
-  dataSharingDisclosed: () => void;
+   *  releasing anything it was holding. Resolves `true` once it has stored
+   *  them, `false` if it could not — in which case nothing was released, and
+   *  the caller must not record onboarding as complete. */
+  dataSharingDisclosed: () => Promise<boolean>;
   setKeepAwakeOnPower: (enabled: boolean) => void;
   setCodeIndexingEnabled: (enabled: boolean) => void;
   setContextLayerEnabled: (enabled: boolean) => void;
@@ -79,11 +81,18 @@ export const createAccountSlice: SliceCreator<AccountSlice> = (set, get, { api }
   //
   // A write the backend refused is reported, never passed over in silence: the
   // switch on screen would otherwise claim a choice that is not in effect.
-  let consentWrites: Promise<void> = Promise.resolve();
-  const inOrder = (write: () => Promise<void>) => {
-    consentWrites = consentWrites.then(write).catch((e) => {
-      set({ lastError: `Couldn't save your data-sharing choice: ${e}` });
-    });
+  let consentWrites: Promise<unknown> = Promise.resolve();
+  /** Resolves whether the backend accepted the write. */
+  const inOrder = (write: () => Promise<void>): Promise<boolean> => {
+    const accepted = consentWrites.then(write).then(
+      () => true,
+      (e) => {
+        set({ lastError: `Couldn't save your data-sharing choice: ${e}` });
+        return false;
+      },
+    );
+    consentWrites = accepted;
+    return accepted;
   };
   return {
     account: null,
@@ -153,11 +162,11 @@ export const createAccountSlice: SliceCreator<AccountSlice> = (set, get, { api }
       set({ telemetryEnabled: enabled });
       // The backend command persists the `telemetry_enabled` setting AND toggles
       // the live pipeline, so we don't also call setSetting here.
-      inOrder(() => api.setTelemetryEnabled(enabled));
+      void inOrder(() => api.setTelemetryEnabled(enabled));
     },
     setCrashReportsEnabled: (enabled) => {
       set({ crashReportsEnabled: enabled });
-      inOrder(() => api.setCrashReportsEnabled(enabled));
+      void inOrder(() => api.setCrashReportsEnabled(enabled));
     },
     dataSharingDisclosed: () => {
       // The choices as they stand at this moment — the click that left the
@@ -168,7 +177,7 @@ export const createAccountSlice: SliceCreator<AccountSlice> = (set, get, { api }
         usage: get().telemetryEnabled,
         crashes: get().crashReportsEnabled,
       };
-      inOrder(() => api.dataSharingDisclosed(choices));
+      return inOrder(() => api.dataSharingDisclosed(choices));
     },
     setKeepAwakeOnPower: (enabled) => {
       set({ keepAwakeOnPower: enabled });

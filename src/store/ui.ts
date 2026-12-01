@@ -323,13 +323,23 @@ export const createUiSlice: SliceCreator<UiSlice> = (set, get, { api, hostId }) 
   closeOnboarding: () => {
     const firstCompletion = !get().onboardingComplete;
     set({ onboardingOpen: false, onboardingComplete: true });
-    setSetting("onboardingComplete", "true");
-    // Safety net. On a fresh install the backend holds every event until the
-    // welcome step — which carries the data-sharing disclosure — has been left
-    // (see `Onboarding/index.tsx`). This covers onboarding being marked
-    // complete some other way; `data_sharing_disclosed` is idempotent, so the
-    // normal path is a no-op here.
-    if (firstCompletion) get().dataSharingDisclosed();
+    // A stored `onboardingComplete` is what tells the next launch that the
+    // data-sharing disclosure was passed, so on a first run it is written only
+    // once the backend has stored the disclosure and the two choices made on
+    // it — never beside it, and never when that failed. If it did fail, the
+    // app carries on for this session with nothing reported, and the next
+    // launch starts from the welcome again. (The disclosure is usually sent
+    // already, on "Get started"; sending it again is a no-op.)
+    const complete = () => void setSetting("onboardingComplete", "true");
+    if (firstCompletion) {
+      void get()
+        .dataSharingDisclosed()
+        .then((stored) => {
+          if (stored) complete();
+        });
+    } else {
+      complete();
+    }
     // The Linux VM's image downloads from here on, in the background: the
     // welcome just shown carried the data-sharing disclosure, which is what
     // the host waited for (`boxes::setup::autostart` at its next boot does

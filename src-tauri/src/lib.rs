@@ -18,6 +18,7 @@ mod boot;
 mod client;
 mod commands;
 mod crash_reports;
+mod data_sharing;
 mod dictation;
 mod editors;
 mod oauth;
@@ -434,7 +435,7 @@ async fn set_telemetry_enabled(
         let conn = state.lock();
         database::set_setting(
             &conn,
-            "telemetry_enabled",
+            data_sharing::USAGE_SETTING,
             if enabled { "true" } else { "false" },
         )
         .map_err(|e| e.to_string())?;
@@ -443,28 +444,20 @@ async fn set_telemetry_enabled(
     Ok(())
 }
 
-/// Flip the crash-report consent flag: persist it and bring the gate the
-/// reporters read in line (see `crash_reports`). Local and backend-owned, like
-/// `set_telemetry_enabled`.
+/// Flip the crash-report consent flag. Stored is all it needs to be: every
+/// report reads the setting on its way out (see `crash_reports`). Local and
+/// backend-owned, like `set_telemetry_enabled`.
 #[tauri::command]
 async fn set_crash_reports_enabled(
     enabled: bool,
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
-    let conn = state.lock();
-    // Off closes the gate before the choice is stored, and on opens it only
-    // after: interrupted between the two, the gate is the stricter of them.
-    if !enabled {
-        crash_reports::record(false);
-    }
     database::set_setting(
-        &conn,
-        crash_reports::SETTING,
+        &state.lock(),
+        data_sharing::CRASHES_SETTING,
         if enabled { "true" } else { "false" },
     )
-    .map_err(|e| e.to_string())?;
-    sync_crash_reports(&conn);
-    Ok(())
+    .map_err(|e| e.to_string())
 }
 
 /// Whether this process's environment turns all reporting off (`DO_NOT_TRACK`
@@ -497,37 +490,21 @@ async fn set_keep_awake_on_power(
     Ok(())
 }
 
-/// Whether the data-sharing disclosure has been passed: at launch for an
-/// install that finished its onboarding, and from the moment a fresh install
-/// leaves the welcome screen that carries it. Until then nothing is reported.
-static DISCLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Bring the crash-report gate in line with the user's choice. Reports wait
-/// for the disclosure exactly as usage events do.
-fn sync_crash_reports(conn: &rusqlite::Connection) {
-    let wanted = database::get_setting(conn, crash_reports::SETTING).as_deref() != Some("false");
-    crash_reports::record(wanted && DISCLOSED.load(std::sync::atomic::Ordering::SeqCst));
-}
-
-/// The disclosure has been passed: release the usage events held for it and
-/// let crash reports through, each subject to its own switch. Idempotent.
-fn disclosure_passed(conn: &rusqlite::Connection) {
-    DISCLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
-    telemetry::mark_disclosed();
-    sync_crash_reports(conn);
-}
-
 /// The frontend's signal that a fresh install has left the welcome screen —
 /// "Get started" or the ✕ — having been shown what is sent and the two
 /// switches that turn it off, with the choice made on each. Everything raised
 /// before this was held in memory (`telemetry::track`); an app quit on the
 /// welcome screen sent nothing.
 ///
-/// The choices arrive with the signal, and are stored and put into effect
-/// under one hold of the database before anything is released, so what leaves
-/// can only be what these two answers allow — whatever became of the
-/// switches' own writes on the way here. A choice that cannot be stored fails
-/// the command with nothing released and the gate still shut.
+/// The choices arrive with the signal and are stored with it in one
+/// transaction (`DataSharing::commit`) before anything is released, so what
+/// leaves can only be what these two answers allow — whatever became of the
+/// switches' own writes on the way here. If they cannot be stored the command
+/// fails with nothing released and nothing recorded, and the frontend does not
+/// mark onboarding complete: the next launch starts from the welcome again.
+///
+/// Crash reports need no release of their own: each one reads the record this
+/// writes.
 ///
 /// Safe to call again with the same answers: the belt-and-braces call from
 /// `closeOnboarding` finds nothing left to release.
@@ -537,16 +514,9 @@ fn data_sharing_disclosed(
     crashes: bool,
     state: tauri::State<'_, DbState>,
 ) -> Result<(), String> {
-    let conn = state.lock();
-    for (key, enabled) in [
-        ("telemetry_enabled", usage),
-        (crash_reports::SETTING, crashes),
-    ] {
-        database::set_setting(&conn, key, if enabled { "true" } else { "false" })
-            .map_err(|e| e.to_string())?;
-    }
+    data_sharing::DataSharing::commit(&state.lock(), usage, crashes)?;
     telemetry::set_enabled(usage);
-    disclosure_passed(&conn);
+    telemetry::mark_disclosed();
     Ok(())
 }
 
@@ -869,7 +839,7 @@ fn finish_boot(app: &tauri::AppHandle, engine: host::Engine, data_dir: &std::pat
     // No-op in unconfigured builds (no PostHog key baked in), so dev sends
     // nothing.
     let version = app.package_info().version.to_string();
-    let (identity, telemetry_enabled, onboarding_complete, prev_version) = {
+    let (identity, sharing, prev_version) = {
         let conn = db.lock();
         let identity = telemetry::Identity::load(
             &conn,
@@ -877,27 +847,22 @@ fn finish_boot(app: &tauri::AppHandle, engine: host::Engine, data_dir: &std::pat
             &telemetry::distinct_id_path().unwrap_or_else(|| data_dir.join("telemetry_id")),
             &telemetry::installed_at_path().unwrap_or_else(|| data_dir.join("installed_at")),
         );
-        // Opt-out: anything but an explicit "false" means enabled.
-        let enabled = database::get_setting(&conn, "telemetry_enabled").as_deref() != Some("false");
-        // Frontend-owned flag (camelCase), written when the user finishes
-        // the first-run onboarding — the flow that carries the data-sharing
-        // disclosure. Absent on a brand-new install.
-        let onboarded = database::get_setting(&conn, host::boot::ONBOARDING_COMPLETE_SETTING)
-            .as_deref()
-            == Some("true");
+        // What the user was told and chose. A database that cannot say
+        // allows nothing.
+        let sharing =
+            data_sharing::DataSharing::read(&conn).unwrap_or(data_sharing::DataSharing::NONE);
         let prev = database::get_setting(&conn, "last_seen_version");
         let _ = database::set_setting(&conn, "last_seen_version", &version);
-        (identity, enabled, onboarded, prev)
+        (identity, sharing, prev)
     };
-    telemetry::init(identity, telemetry_enabled, version.clone());
-    // An onboarded install has seen the data-sharing disclosure, so its
-    // events go straight out. On a fresh install everything below — and
-    // every crash report — is held until the user leaves the welcome screen
-    // that carries it (the `data_sharing_disclosed` command).
-    if onboarding_complete {
-        disclosure_passed(&db.lock());
-    } else {
-        sync_crash_reports(&db.lock());
+    telemetry::init(identity, sharing.usage, version.clone());
+    // An install that has passed the data-sharing disclosure sends its
+    // events straight out. On a fresh one everything below is held until the
+    // user leaves the welcome screen that carries it (the
+    // `data_sharing_disclosed` command); crash reports wait on the same
+    // record, which each of them reads for itself.
+    if sharing.disclosed {
+        telemetry::mark_disclosed();
     }
     telemetry::track("app_opened", json!({}));
     telemetry::start_heartbeat();
@@ -963,9 +928,9 @@ pub fn run() {
     // Two things decide whether a report leaves. The environment's opt-out
     // (`DO_NOT_TRACK`) means no client at all, and so no minidump handler
     // either. Otherwise every event asks `crash_reports::allowed` on its way
-    // out — the user's switch and, on a fresh install, the disclosure — in
-    // `before_send`, which frontend errors and the minidump handler's upload
-    // pass through too.
+    // out — which reads the user's switch and, on a fresh install, the
+    // disclosure, from the database — in `before_send`, which frontend errors
+    // and the minidump handler's upload pass through too.
     //
     // What does leave is scrubbed: `before_send`/`before_breadcrumb` cut every
     // event and breadcrumb down to its static message plus a small allowlist
