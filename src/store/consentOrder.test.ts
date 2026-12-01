@@ -133,7 +133,10 @@ function makeBackend() {
     const { telemetryEnabled, crashReportsEnabled } = store.getState();
     return { telemetryEnabled, crashReportsEnabled };
   };
-  return { held, store, shown, refuse: (on: boolean) => void (refusing = on) };
+  const refuse = (on: boolean) => {
+    refusing = on;
+  };
+  return { held, store, shown, refuse };
 }
 
 // A switch must never sit at "off" while the backend goes on reporting. When
