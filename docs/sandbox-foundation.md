@@ -51,10 +51,12 @@ engine enforces) and `docs/box.md` is the box runtime.
 4. **Transport is asked of the sandbox.** Host git with the user's credentials
    never runs *in* an agent checkout. `git::remote::Transport` asks
    `sandbox::transport_repo(checkout)` for the repository to fetch and push
-   over: the checkout itself on the host, the refreshed mirror for a box.
-   A fork carries a checkpoint out of a box through the mirror too: the one
-   ref it needs is fetched into the mirror under a name of its own
-   (`sandbox::carry_checkpoint`), never the box's every checkpoint.
+   over: the checkout itself on the host, its refreshed mirror for a checkout
+   in a box (one mirror per checkout, rebuilt from the guest when it is
+   missing objects its refs need). A fork carries a checkpoint out of a box through the
+   mirror too: the one ref it needs is fetched into the mirror under a name
+   of its own (`sandbox::carry_checkpoint`), never the box's every
+   checkpoint.
 
 5. **Provider knowledge is one adapter.** (A cloud provider's knowledge is
    likewise its adapter's, in `crate::cloud`: nothing outside `cloud/` names

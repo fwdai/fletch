@@ -47,7 +47,8 @@ pub const CONSOLE: &str = "console.log";
 pub const SSH_SOCK: &str = "ssh.sock";
 pub const CTL_SOCK: &str = "ctl.sock";
 pub const EGRESS_SOCK: &str = "egress.sock";
-pub const MIRROR_DIR: &str = "mirror.git";
+/// Holds one bare mirror per checkout of the box (`mirror::mirror_dir`).
+pub const MIRRORS_DIR: &str = "mirrors";
 
 /// `FLETCH_READY` must arrive within this, else the boot fails closed.
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -3470,9 +3471,12 @@ mod tests {
         crate::git::testing::init_repo(&source);
         let dir = root.path().join("box");
         std::fs::create_dir(&dir).unwrap();
-        super::super::mirror::record_source(&dir, Path::new("/guest/checkout"), &source).unwrap();
-        let mirror = super::super::mirror::mirror_dir(&dir);
+        let (checkout, other) = (Path::new("/guest/checkout"), Path::new("/guest/other"));
+        super::super::mirror::record_source(&dir, checkout, &source).unwrap();
+        super::super::mirror::record_source(&dir, other, &source).unwrap();
         let (running, asked) = fake_box_in(&registry, id, dir, StopOutcome::Control);
+        let mirror = super::super::mirror::mirror_of(&running, checkout);
+        let other = super::super::mirror::mirror_of(&running, other);
         registry.publish(running).await.unwrap();
 
         let in_flight = super::super::mirror::lock(&mirror).await;
@@ -3494,8 +3498,10 @@ mod tests {
             ]
         );
         // The fake's guest answers no fetch; the mirror a refresh makes
-        // before it fetches is what shows the stop ran one.
+        // before it fetches is what shows the stop ran one, for every
+        // checkout though the first one's failed.
         assert!(mirror.join("HEAD").exists());
+        assert!(other.join("HEAD").exists());
     }
 
     /// `registry` knowing a published cloud box `id`, its machine made at

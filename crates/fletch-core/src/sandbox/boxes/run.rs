@@ -437,7 +437,7 @@ fn run_view(host: &BoxIdentity, cwd: &Path, cache_root: &Path, stores: &Path) ->
         .into_iter()
         .filter(|dir| carved(dir, &writable_dirs))
         .map(|dir| {
-            let store = stores.join(super::cow_name(home, &dir));
+            let store = stores.join(super::flat_name(home, &dir));
             (dir, store)
         })
         .collect();
@@ -447,7 +447,7 @@ fn run_view(host: &BoxIdentity, cwd: &Path, cache_root: &Path, stores: &Path) ->
             carved(file, &writable_dirs) && !cow_dirs.iter().any(|(dir, _)| file.starts_with(dir))
         })
         .map(|file| {
-            let copy = stores.join(super::cow_name(home, &file));
+            let copy = stores.join(super::flat_name(home, &file));
             (file, copy)
         })
         .collect();

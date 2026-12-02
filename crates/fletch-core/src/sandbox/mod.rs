@@ -863,7 +863,7 @@ pub async fn export_commit(checkout: &Path, sha: &str) -> Result<()> {
 /// - on one filesystem (the host, or one box's guest): `dest` fetches from
 ///   `source` by path, where `dest` lives;
 /// - out of a box: the one ref fetched from `source` in the guest into the
-///   box's host-side mirror under a name of this carry's own
+///   checkout's host-side mirror under a name of this carry's own
 ///   (docs/sandbox-foundation.md rule 4), which a host `dest` fetches from;
 ///   the name is dropped from the mirror afterwards;
 /// - into a box: pushed over the box's channel, from the host `source` or
@@ -883,7 +883,7 @@ pub async fn carry_checkpoint(source: &Path, dest: &Path, refname: &str) -> Resu
         return fetch_ref(dest, source, &format!("+{refname}:{refname}")).await;
     }
     // Out of a box, the ref is read under the name `carry_out` gave it in the
-    // mirror: the original name there is shared by every checkout of the box.
+    // checkout's mirror, which is this carry's alone.
     let (from, carried) = match &from_box {
         Some(identity) => {
             let (mirror, carried) = boxes::mirror::carry_out(identity, source, refname).await?;
