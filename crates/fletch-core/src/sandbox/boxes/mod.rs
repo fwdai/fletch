@@ -34,7 +34,8 @@
 //!   dispatches to for a box's writable root.
 //! - [`relay`]: the mailbox and transcript relays over the channel.
 //! - [`provision`]: a checkout provisioned *inside* the guest.
-//! - [`mirror`]: the host-side bare mirror publish and transport read from.
+//! - [`mirror`]: the host-side bare mirror of each checkout, which publish
+//!   and transport read from.
 //! - [`setup`]: the image install and the tools prebuild, and how a launch
 //!   waits on them.
 //! - [`ssh_access`]: the user's own ssh client reaching a box, for an
@@ -47,8 +48,9 @@
 //! the workspaces root rather than inside it, so no host file sits under a path
 //! the seam routes remotely): `data.img`, `dirty`, `key`, `key.pub`,
 //! `known_hosts`, `ssh_config`, `ssh.sock`, `ctl.sock`, `egress.sock`,
-//! `console.log`, `mirror.git/`, the provider's sessions mirror
-//! (`claude-projects/`, `codex-sessions/` — [`home`]), `relay/`. A cloud
+//! `console.log`, `mirrors/` (a bare mirror per checkout — [`mirror`]), the
+//! provider's sessions mirror (`claude-projects/`, `codex-sessions/` —
+//! [`home`]), `relay/`. A cloud
 //! box's has no `data.img`, `dirty` or sockets, and holds `cloud`, its handle
 //! at the provider ([`cloud::HANDLE_FILE`]). A spare cloud box's directory is
 //! a cloud box's before its first boot, plus its marker, under
@@ -721,7 +723,7 @@ fn guest_thinking_summaries(channel: &fletch_box::Channel, cli: &str, agent_bin:
 /// private copies of what it shares with the box's owner (`confined_view`): a
 /// store per shared directory, whose `upper` the guest fills with what the
 /// tenant writes there (`fletch_box::guest::EXEC_COW`), and a copy per shared
-/// file, each named by `cow_name`. The guest makes them, inside the
+/// file, each named by `flat_name`. The guest makes them, inside the
 /// confinement. A name of Fletch's own beside the profile dir, which no
 /// checkout is given (`workspace::allocate_repo_subdir`), and removed with the
 /// tenant's root (`discard_if_any`).
@@ -1012,20 +1014,19 @@ fn cow_pairs(home: &Path, own_root: &Path, shared: Vec<PathBuf>) -> Vec<(PathBuf
     shared
         .into_iter()
         .map(|path| {
-            let private = dir.join(cow_name(home, &path));
+            let private = dir.join(flat_name(home, &path));
             (path, private)
         })
         .collect()
 }
 
-/// The name of `shared`'s store or copy in [`COW_DIR`]: its path from the
-/// home (from `/`, behind a leading `%2F`, when it lies outside the home),
-/// with every `%` written `%25` and every `/` written `%2F`. One flat,
-/// readable name per path, which no other path shares.
-fn cow_name(home: &Path, shared: &Path) -> String {
-    let (prefix, rel) = match shared.strip_prefix(home) {
+/// One flat, readable file name for `path` that no other path shares: its
+/// path from `base` (from `/`, behind a leading `%2F`, when it lies outside
+/// `base`), with every `%` written `%25` and every `/` written `%2F`.
+fn flat_name(base: &Path, path: &Path) -> String {
+    let (prefix, rel) = match path.strip_prefix(base) {
         Ok(rel) if !rel.as_os_str().is_empty() => ("", rel),
-        _ => ("%2F", shared.strip_prefix("/").unwrap_or(shared)),
+        _ => ("%2F", path.strip_prefix("/").unwrap_or(path)),
     };
     let mut name = prefix.to_string();
     for c in rel.to_string_lossy().chars() {

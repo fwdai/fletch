@@ -216,7 +216,7 @@ async fn a_box_runs_the_whole_workspace_contract() {
     assert_eq!(outcome, fletch_box::StopOutcome::Control);
     let box_dir = super::box_dir(&agent_id).unwrap();
     assert!(!fletch_box::disks::Dirty::in_dir(&box_dir).is_set());
-    let mirror = super::mirror::mirror_dir(&box_dir);
+    let mirror = super::mirror::mirror_dir(&box_dir, &identity.writable_root, &dest);
     assert!(
         mirror.join("HEAD").exists(),
         "the stop refreshed the mirror"
@@ -2098,7 +2098,7 @@ fn a_reviewers_sessions_are_read_from_its_private_copy() {
 #[test]
 fn copy_on_write_names_are_flat_and_distinct() {
     let home = Path::new(HOME);
-    let name = |path: &str| super::cow_name(home, Path::new(path));
+    let name = |path: &str| super::flat_name(home, Path::new(path));
     assert_eq!(name("/Users/u/.cache"), ".cache");
     assert_eq!(name("/Users/u/.local/share"), ".local%2Fshare");
     assert_eq!(name("/Users/u/a%2Fb"), "a%252Fb");
