@@ -16,6 +16,8 @@
    shout over both. With one lane the row simply is the header. */
 .git-lanes {
   flex-shrink: 0;
+  max-height: 50%;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   padding: 4px 0;
@@ -23,6 +25,7 @@
   border-bottom: 1px solid var(--bd-soft);
 }
 .git-lane {
+  flex-shrink: 0;
   gap: 8px;
   min-height: 32px;
   padding: 0 10px 0 14px;
