@@ -99,7 +99,7 @@ pub(super) fn publish(
 
 /// Records beside what `seed` holds that it was made as a seed is now, of a
 /// project that excludes nothing.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub fn record_made_now(seed: &Path) {
     let made = Made {
         without: made_without(&SeedSettings::default()),

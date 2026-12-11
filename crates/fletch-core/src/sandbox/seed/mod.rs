@@ -47,7 +47,7 @@ use crate::project_file::SeedSettings;
 
 pub use candidate::offer;
 pub use request::{forget, is_wanted, want, wanted};
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub use store::record_made_now;
 pub use store::{remove_abandoned_candidates, start_from, store_of};
 
