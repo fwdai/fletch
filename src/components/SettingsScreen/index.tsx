@@ -25,6 +25,7 @@ import { NetworkPane } from "./Sandbox/NetworkPane";
 import { HostScope, SettingsHostProvider } from "./SettingsHost";
 import { ShortcutsPane } from "./ShortcutsPane";
 import { SkillsPane } from "./Skills";
+import { StoragePane } from "./Storage";
 
 // The libkrunfw release packaging/libkrun/build.sh pins; its tree names the
 // kernel tarball and config the bundled kernel was built from.
@@ -164,6 +165,7 @@ function SettingsBody() {
               pairing window it holds open) mounted. */}
           {visible && (section === "hosts" || section === "clients") && <DevicesPane />}
           {visible && section === "cloud" && <CloudPane />}
+          {visible && section === "storage" && <StoragePane />}
           {visible && section === "providers" && (
             <HostScope>
               <ProvidersPane />

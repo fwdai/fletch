@@ -22,6 +22,7 @@ export type SettingsSection =
   | "hosts"
   | "clients"
   | "cloud"
+  | "storage"
   | "providers"
   | "agents"
   | "skills"

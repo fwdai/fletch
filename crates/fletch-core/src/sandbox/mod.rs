@@ -40,8 +40,8 @@ pub use seatbelt::{
     nested_checkouts_root, nested_rpc_root, profile_args, SANDBOX_EXEC,
 };
 pub use toolchain_cache::{
-    reclaim_toolchain_caches, remove_project_cache, toolchain_cache_dir, toolchain_cache_root,
-    ToolchainCache, TOOLCHAIN_CACHE_ROOT_ENV,
+    project_stores, reclaim_toolchain_caches, remove_project_cache, toolchain_cache_dir,
+    toolchain_cache_root, ToolchainCache, TOOLCHAIN_CACHE_ROOT_ENV,
 };
 
 /// The engine an agent that *adopts* `tree` — works in an existing checkout
@@ -969,6 +969,16 @@ pub fn checkout_asleep(path: &Path) -> bool {
 /// caller about to delete must treat as unknown.
 pub fn disposal_at_stop(path: &Path) -> Option<crate::git_state::DisposalCheck> {
     boxes::mirror::disposal_at_stop(path)
+}
+
+/// Where one workspace's files are on this machine, whichever engine holds
+/// it: its checkouts, and its box's disk. A directory that does not exist is
+/// still named.
+pub fn workspace_stores(agent_id: &str) -> Result<Vec<PathBuf>> {
+    Ok(vec![
+        crate::workspace::agent_parent_dir(agent_id)?,
+        boxes::box_dir(agent_id)?,
+    ])
 }
 
 /// Whether `path` is a checkout the engine keeps off the host (in a box,

@@ -18,7 +18,7 @@ use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use fletch_box::disks;
@@ -178,12 +178,7 @@ fn subdirs(dir: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// The KiB what is under `dir` takes on disk.
 fn held_kib(dir: &Path) -> io::Result<u64> {
-    let mut blocks = 0;
-    walk(dir, &mut |_, entry| {
-        blocks += entry.blocks();
-        Ok(())
-    })?;
-    Ok(blocks / 2)
+    Ok(crate::disk_usage::held(dir)?.allocated_bytes / 1024)
 }
 
 /// Whether `dir` holds an executable whose `#!` line names a path in

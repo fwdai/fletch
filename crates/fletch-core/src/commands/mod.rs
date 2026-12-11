@@ -24,6 +24,7 @@ pub mod project_icon;
 pub mod project_settings;
 pub mod review;
 pub mod settings;
+pub mod storage;
 pub mod verify;
 pub mod workspace;
 
@@ -42,5 +43,6 @@ pub use project_icon::*;
 pub use project_settings::*;
 pub use review::*;
 pub use settings::*;
+pub use storage::*;
 pub use verify::*;
 pub use workspace::*;

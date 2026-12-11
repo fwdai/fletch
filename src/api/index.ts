@@ -18,6 +18,7 @@ import { sandboxApi } from "./domains/sandbox";
 import { sessionApi } from "./domains/session";
 import { settingsApi } from "./domains/settings";
 import { shellApi } from "./domains/shell";
+import { storageApi } from "./domains/storage";
 import { tourApi } from "./domains/tour";
 import { usageApi } from "./domains/usage";
 import { workflowsApi } from "./domains/workflows";
@@ -45,6 +46,7 @@ export * from "./types/run";
 export * from "./types/sandbox";
 export * from "./types/session";
 export * from "./types/settings";
+export * from "./types/storage";
 export * from "./types/tour";
 export * from "./types/usage";
 export * from "./types/verify";
@@ -82,6 +84,7 @@ export function makeApi(invoke: Invoke, remote?: () => Transport) {
     ...workflowsApi(invoke),
     ...roadmapApi(invoke),
     ...usageApi,
+    ...storageApi,
     ...contextApi(invoke),
     ...reviewApi(invoke),
     ...tourApi(invoke),

@@ -103,6 +103,7 @@ const NAV: NavItem[] = [
   // After Devices: a cloud machine is the farther place to run, and connecting
   // a provider is a one-time act, where pairing is the common visit.
   { id: "cloud", label: "Cloud", icon: "cloud", order: 63, group: MACHINES_GROUP },
+  { id: "storage", label: "Storage", icon: "hardDrive", order: 66, group: MACHINES_GROUP },
 ];
 // Stable sort by weight keeps contribution order on ties.
 NAV.sort((a, b) => a.order - b.order);

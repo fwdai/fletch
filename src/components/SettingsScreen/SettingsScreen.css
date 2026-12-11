@@ -673,6 +673,18 @@
   color: var(--danger);
 }
 
+/* ── STORAGE ─────────────────────────────────────────────────────────── */
+.set-storage-note {
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.set-storage-own {
+  min-width: 8ch;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ── PROVIDERS ───────────────────────────────────────────────────────── */
 .set-checked {
   color: var(--fg-3);

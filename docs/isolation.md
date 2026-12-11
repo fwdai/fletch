@@ -221,6 +221,12 @@ through a link: a link is kept as the link, and a directory git lists through
 one is not kept. A kept directory is cloned file by file, never copied
 (`disks::clone_tree_sharing_blocks`).
 
+Because of the clones, the size of a workspace's files says little about what
+it costs: one of 50 GB may hold 100 MB of its own. Settings › Storage shows
+both for each workspace and each project's stores, measured from what APFS
+reports of each file (`disk_usage`): what removing it frees, and what it
+shares, which goes only when everything sharing it does.
+
 A box is down while its disk is cloned; an agent on this Mac can start a turn
 while its workspace is taken. So the turns each agent starts are counted, and
 a workspace in which one started meanwhile is not made the seed: it is offered
