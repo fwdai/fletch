@@ -313,12 +313,13 @@ mod imp {
             return;
         };
         for entry in entries.flatten() {
-            let Ok(metadata) = entry.metadata() else {
+            // What the entry itself is: a link to a directory is a link.
+            let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if metadata.is_dir() {
+            if kind.is_dir() {
                 add_held(&entry.path(), held);
-            } else {
+            } else if let Ok(metadata) = entry.metadata() {
                 let bytes = metadata.blocks() * 512;
                 held.allocated_bytes += bytes;
                 held.own_bytes += bytes;
