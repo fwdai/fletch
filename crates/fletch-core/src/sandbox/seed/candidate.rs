@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::request::{standing_request, withdraw, Request};
 use super::store::{self, Made, CANDIDATE_PREFIX};
-use super::{shares_blocks, AtRest, STORE, WORTH_INHERITING_KIB};
+use super::{made_without, shares_blocks, AtRest, STORE, WORTH_INHERITING_KIB};
 use crate::error::{Error, Result};
 use crate::project_file::SeedSettings;
 
@@ -108,7 +108,8 @@ impl<W: AtRest> Candidate<W> {
     /// something worth inheriting and the settings still stand. Answers the
     /// KiB it kept.
     async fn examine(&self, settings: &SeedSettings) -> Result<u64> {
-        let kept_kib = self.at_rest.reduce(&self.dir, &settings.exclude).await?;
+        let without = made_without(settings);
+        let kept_kib = self.at_rest.reduce(&self.dir, &without).await?;
         if kept_kib < WORTH_INHERITING_KIB {
             self.at_rest.kept_nothing();
             return Ok(kept_kib);
@@ -120,7 +121,7 @@ impl<W: AtRest> Candidate<W> {
             ));
         }
         let made = Made {
-            without: settings.exclude.clone(),
+            without,
             for_request: self.request,
         };
         store::publish(self.at_rest.store(), &self.dir, &made, || {

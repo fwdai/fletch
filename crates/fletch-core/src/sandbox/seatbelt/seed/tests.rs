@@ -145,6 +145,63 @@ async fn a_capture_keeps_large_ignored_directories_where_they_were_and_nothing_e
 }
 
 #[tokio::test]
+async fn a_capture_leaves_out_the_incremental_state_of_a_cargo_build_directory() {
+    let (_dir, dir) = scratch();
+    let workspace = dir.join("otago");
+    let repo = checkout(&workspace, &["target/", "out/"], &["README.md"]);
+    write(&repo.join("target/.rustc_info.json"), "{}");
+    large(&repo.join("target/debug/deps/libdep.rlib"));
+    large(&repo.join("target/debug/incremental/app-1x/state.bin"));
+    large(&repo.join("target/aarch64-apple-ios/release/incremental/app-2y/state.bin"));
+    large(&repo.join("target/debug/build/dep-3z/out/incremental/gen.rs"));
+    large(&repo.join("out/debug/incremental/report.html"));
+    let tree = dir.join("candidate").join(TREE);
+
+    keep(&workspace, &tree, &[]).await.unwrap();
+
+    let kept = tree.join("repo");
+    assert!(kept.join("target/debug/deps/libdep.rlib").is_file());
+    assert!(!kept.join("target/debug/incremental").exists());
+    assert!(!kept
+        .join("target/aarch64-apple-ios/release/incremental")
+        .exists());
+    assert!(
+        kept.join("target/debug/build/dep-3z/out/incremental/gen.rs")
+            .is_file(),
+        "a dependency's build output of that name is no state of the compiler's"
+    );
+    assert!(
+        kept.join("out/debug/incremental/report.html").is_file(),
+        "not a Cargo build directory"
+    );
+    assert!(repo
+        .join("target/debug/incremental/app-1x/state.bin")
+        .is_file());
+}
+
+#[tokio::test]
+async fn a_seed_holds_no_sub_agent_worktree_of_the_workspace_it_was_made_of() {
+    let (_dir, dir) = scratch();
+    let project_id = project(SeedSettings::default());
+    let agent_id = "seatbelt-seed-worktrees";
+    let repo = checkout(&dir.join(agent_id), &[".claude/"], &["README.md"]);
+    large(&repo.join(".claude/worktrees/agent-a1/target/debug/deps/libdep.rlib"));
+    large(&repo.join(".claude/skills/blob"));
+    let kept = dir
+        .join(SEEDS)
+        .join(&project_id)
+        .join("seed/tree/repo/.claude");
+
+    seed::offer(at_rest(&dir, agent_id, &project_id));
+    wait_for(|| kept.join("skills/blob").is_file()).await;
+
+    assert!(!kept.join("worktrees").exists());
+    assert!(repo
+        .join(".claude/worktrees/agent-a1/target/debug/deps/libdep.rlib")
+        .is_file());
+}
+
+#[tokio::test]
 async fn a_link_in_a_kept_directory_is_kept_as_the_link() {
     let (_dir, dir) = scratch();
     let workspace = dir.join("nara");
@@ -221,6 +278,7 @@ async fn a_new_checkout_merges_the_seed_and_cleans_what_its_base_does_not_ignore
     write(&seed.join("node_modules/shared/index.js"), "seed");
     write(&seed.join("node_modules/shared/extra.js"), "seed");
     write(&seed.join("vendor/old.js"), "seed");
+    seed::record_made_now(&store.join("seed"));
     let repo = checkout(&dir.join("osaka"), &["node_modules/"], &["README.md"]);
     write(&repo.join("node_modules/shared/index.js"), "base");
 

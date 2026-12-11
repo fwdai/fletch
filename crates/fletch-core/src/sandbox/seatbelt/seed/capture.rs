@@ -6,8 +6,10 @@
 //!   output), where they were.
 //! - Not kept: Fletch's own index (`.codegraph`); a directory tied to its
 //!   path, which holds an executable whose `#!` line names the workspace (a
-//!   virtualenv's scripts); and then whatever is at the paths the project
-//!   excludes, a kept directory, inside one or above one.
+//!   virtualenv's scripts); the incremental state in a Cargo build directory,
+//!   which is the compiler's record of one workspace's edits; and then
+//!   whatever is at the excluded paths, a kept directory, inside one or above
+//!   one.
 //!
 //! The checkouts are the agent's to write, so no link in them is followed and
 //! no path git lists is trusted to stay inside its checkout.
@@ -24,6 +26,13 @@ use nix::libc;
 
 use crate::error::{Error, Result};
 use crate::sandbox::seed::WORTH_INHERITING_KIB;
+
+/// The file Cargo keeps at the top of a build directory.
+const CARGO_BUILD_DIR_MARK: &str = ".rustc_info.json";
+
+/// The directory Cargo keeps the compiler's incremental state in, beside a
+/// profile's output.
+const CARGO_INCREMENTAL: &str = "incremental";
 
 /// The most of a `#!` line macOS reads.
 const SHEBANG_BYTES: u64 = 512;
@@ -117,7 +126,9 @@ fn keep_checkout(
             continue;
         };
         if is_kept(&dir, workspace)? {
-            disks::clone_tree_sharing_blocks(&dir, &kept.join(rel))?;
+            let clone = kept.join(rel);
+            disks::clone_tree_sharing_blocks(&dir, &clone)?;
+            remove_incremental_state(&clone)?;
         }
     }
     for path in excluded {
@@ -134,6 +145,35 @@ fn is_kept(dir: &Path, workspace: &Path) -> io::Result<bool> {
             && held_kib(dir)? >= WORTH_INHERITING_KIB
             && !tied_to_path(dir, workspace)?,
     )
+}
+
+/// Removes the compiler's incremental state from `dir` when it is a Cargo
+/// build directory: beside each profile's output, which is in `dir` or, for
+/// another target than the host's, one directory down.
+fn remove_incremental_state(dir: &Path) -> io::Result<()> {
+    let is_build_dir = std::fs::symlink_metadata(dir.join(CARGO_BUILD_DIR_MARK));
+    if !is_build_dir.is_ok_and(|mark| mark.is_file()) {
+        return Ok(());
+    }
+    for profile_or_target in subdirs(dir)? {
+        super::remove(&profile_or_target.join(CARGO_INCREMENTAL))?;
+        for profile in subdirs(&profile_or_target)? {
+            super::remove(&profile.join(CARGO_INCREMENTAL))?;
+        }
+    }
+    Ok(())
+}
+
+/// The directories in `dir`, a link to one left out.
+fn subdirs(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut subdirs = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            subdirs.push(entry.path());
+        }
+    }
+    Ok(subdirs)
 }
 
 /// The KiB what is under `dir` takes on disk.
