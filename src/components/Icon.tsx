@@ -41,6 +41,7 @@ import {
   Globe,
   GripVertical,
   Hand,
+  HardDrive,
   History,
   House,
   Image,
@@ -144,6 +145,7 @@ const ICON_COMPONENTS = {
   cube: Box,
   // A machine at a cloud provider rather than on this Mac.
   cloud: Cloud,
+  hardDrive: HardDrive,
   container: Container,
   layers: Layers,
   graph: Waypoints,

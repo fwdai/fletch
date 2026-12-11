@@ -139,6 +139,14 @@ pub fn remove_project_cache(home: &Path, project_id: &str) {
     }
 }
 
+/// One project's store on each engine: what [`remove_project_cache`] deletes.
+/// An id that cannot name a store is an error.
+pub fn project_stores(home: &Path, project_id: &str) -> Result<Vec<PathBuf>> {
+    cache_dirs_on_host(home)
+        .map(|dir| layout::project_root_in(&dir, project_id))
+        .collect()
+}
+
 /// Deletes, on every engine, the cache of each project not in
 /// `live_project_ids`, and what the layout before per-project roots left.
 /// Boot calls it, only for an instance that owns its state roots

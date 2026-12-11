@@ -1431,6 +1431,8 @@ pub fn run() {
             commands::validate_agent_bin,
             commands::discover_supported_models,
             commands::scan_usage_transcripts,
+            commands::storage_overview,
+            commands::measure_storage,
             commands::probe_provider_auth,
             commands::reveal_logs,
             commands::detect_editors,

@@ -30,6 +30,7 @@ pub mod codegraph;
 pub mod commands;
 pub mod context;
 pub mod database;
+pub mod disk_usage;
 pub mod download;
 pub mod error;
 pub mod exec;
