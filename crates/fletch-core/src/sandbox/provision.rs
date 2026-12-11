@@ -820,7 +820,9 @@ async fn install_hooks(dest: &Path) -> Result<()> {
 /// or the checkout that follows `--no-checkout`), which the mark it leaves in
 /// the worktree's git directory records. Left out: a directory the worktree is
 /// in (`.claude` itself, when the project ignores it), Fletch's own index, a
-/// name git had to quote, and anything the worktree already holds. Only on
+/// name git had to quote, anything the worktree already holds, and a
+/// directory the worktree's own ignore rules do not cover (its base may ignore
+/// less than the checkout does), which would show there as untracked. Only on
 /// macOS, where a clone shares blocks: a box's disk is ext4, which cannot.
 ///
 /// It runs in git's own process, so `git worktree add` returns once the clones
@@ -856,6 +858,7 @@ mark="$git_dir/fletch-started"
   [ "${dir##*/}" != "{index_dir}" ] || continue
   case "$worktree/" in "$checkout/$dir/"*) continue ;; esac
   [ ! -e "$worktree/$dir" ] && [ ! -L "$worktree/$dir" ] || continue
+  git check-ignore -q -- "$ignored" 2>/dev/null || continue
   mkdir -p "$(dirname "$worktree/$dir")" 2>/dev/null || continue
   /bin/cp -cR "$checkout/$dir" "$worktree/$dir" 2>/dev/null || rm -rf "$worktree/$dir"
 done
@@ -1675,6 +1678,13 @@ mod tests {
         write("app.log", "log");
         run(&dest, &["add", ".gitignore"]);
         run(&dest, &["commit", "-q", "-m", "ignore build output"]);
+        // Ignored in the checkout only: its base, and so the worktree's, does
+        // not ignore it.
+        write(
+            ".gitignore",
+            "target/\nnode_modules/\n.claude/\n.codegraph/\n*.log\ndist/\n",
+        );
+        write("dist/bundle.js", "bundled");
         std::os::unix::fs::symlink("deps", dest.join("target/debug/latest")).unwrap();
 
         let worktree = dest.join(".claude/worktrees/agent-a1");
@@ -1697,7 +1707,7 @@ mod tests {
             std::fs::read_link(worktree.join("target/debug/latest")).unwrap(),
             Path::new("deps")
         );
-        for left_out in [".claude", ".codegraph", "app.log"] {
+        for left_out in [".claude", ".codegraph", "app.log", "dist"] {
             assert!(!worktree.join(left_out).exists(), "{left_out} was cloned");
         }
         assert_eq!(
