@@ -113,10 +113,7 @@ pub async fn measure_storage_impl(
 /// Where an item's files are on this machine.
 fn dirs_of(kind: StorageKind, id: &str) -> Result<Vec<PathBuf>> {
     match kind {
-        StorageKind::Workspace => Ok(vec![
-            crate::workspace::agent_parent_dir(id)?,
-            crate::sandbox::boxes::box_dir(id)?,
-        ]),
+        StorageKind::Workspace => crate::sandbox::workspace_stores(id),
         StorageKind::Project => {
             let home = dirs::home_dir()
                 .ok_or_else(|| Error::Other("HOME directory not available".into()))?;

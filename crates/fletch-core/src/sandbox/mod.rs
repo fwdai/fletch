@@ -971,6 +971,16 @@ pub fn disposal_at_stop(path: &Path) -> Option<crate::git_state::DisposalCheck> 
     boxes::mirror::disposal_at_stop(path)
 }
 
+/// Where one workspace's files are on this machine, whichever engine holds
+/// it: its checkouts, and its box's disk. A directory that does not exist is
+/// still named.
+pub fn workspace_stores(agent_id: &str) -> Result<Vec<PathBuf>> {
+    Ok(vec![
+        crate::workspace::agent_parent_dir(agent_id)?,
+        boxes::box_dir(agent_id)?,
+    ])
+}
+
 /// Whether `path` is a checkout the engine keeps off the host (in a box,
 /// running or not).
 pub fn checkout_is_remote(path: &Path) -> bool {
