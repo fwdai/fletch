@@ -286,9 +286,15 @@ the half-built checkout there. In order:
   yours.
 - **Git hooks** are written, executable, into the checkout's `.git/hooks`
   through its executor: the delegation hooks (`post-commit`, `post-merge`), so
-  the agent's own native git commits and merges signal the UI, and the
-  attribution hook (`commit-msg`). Host-side git runs with hooks disabled, so
-  they never fire on the host.
+  the agent's own native git commits and merges signal the UI, the
+  attribution hook (`commit-msg`), and the worktree hook (`post-checkout`).
+  Host-side git runs with hooks disabled, so they never fire on the host.
+  The worktree hook gives a linked worktree made inside the checkout (a
+  sub-agent's, `.claude/worktrees/<name>`) the directories git ignores as a
+  whole in the checkout, as clones that share its blocks, on the first
+  checkout in it: the sub-agent's build starts from the checkout's and takes
+  space only for what it changes. macOS only; a box's ext4 disk cannot share
+  blocks, so a worktree there still builds from scratch.
 - **The caller's checkout step** puts HEAD where it belongs: detached at the
   base for a fresh workspace, the restore ladders for a restored one (fetching
   inside the step), the pushed base for a box.
