@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::candidate::Candidate;
 use super::request::{standing_request, withdraw, Request};
-use super::store::{publish, seed_in_force, Made, CANDIDATE_PREFIX, MADE, SEED};
+use super::store::{publish, seed_in_force, Made, CANDIDATE_PREFIX, MADE, RULES, SEED};
 use super::{forget, is_wanted, made_without, want, wanted, AtRest, WORTH_INHERITING_KIB};
 use crate::error::Result;
 use crate::project_file::SeedSettings;
@@ -47,6 +47,7 @@ impl AtRest for Workspace {
 /// How a seed is made of a project that excludes `excluded`.
 fn made(excluded: &[&str], for_request: Option<Request>) -> Made {
     Made {
+        rules: RULES,
         without: made_without(&excluding(excluded)),
         for_request,
     }
@@ -123,12 +124,27 @@ fn a_seed_made_before_a_path_was_excluded_is_removed_not_started_from() {
 fn a_seed_made_when_sub_agent_worktrees_were_kept_is_removed_not_started_from() {
     let dir = tempfile::tempdir().unwrap();
     let kept_them = Made {
+        rules: RULES,
         without: vec!["uploads".into()],
         for_request: None,
     };
     let project = project_with_seed(dir.path(), b"seed", &kept_them);
 
     assert!(!in_force(&project, &excluding(&["uploads"])));
+    assert!(!project.join(SEED).exists());
+}
+
+#[test]
+fn a_seed_made_by_earlier_rules_is_removed_whatever_it_was_made_without() {
+    let dir = tempfile::tempdir().unwrap();
+    // As a seed made before the rules were recorded reads: of a project that
+    // excluded sub-agent worktrees itself, so the paths alone would pass it.
+    let legacy = serde_json::json!({ "without": [".claude/worktrees"], "for_request": null });
+    let legacy: Made = serde_json::from_value(legacy).unwrap();
+    assert_eq!(legacy.without, made(&[], None).without);
+    let project = project_with_seed(dir.path(), b"seed", &legacy);
+
+    assert!(!in_force(&project, &excluding(&[".claude/worktrees"])));
     assert!(!project.join(SEED).exists());
 }
 

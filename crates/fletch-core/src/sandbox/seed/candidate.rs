@@ -121,6 +121,7 @@ impl<W: AtRest> Candidate<W> {
             ));
         }
         let made = Made {
+            rules: store::RULES,
             without,
             for_request: self.request,
         };

@@ -12,9 +12,19 @@ pub(super) const SEED: &str = "seed";
 pub(super) const CANDIDATE_PREFIX: &str = "candidate-";
 pub(super) const MADE: &str = "made.json";
 
+/// The rules a seed is made by now, beyond the paths it is made without: a
+/// Cargo build directory's incremental state is not kept (1). A change to
+/// what a seed keeps that no path in [`Made::without`] records takes the next
+/// number, so every seed made before it is removed.
+pub(super) const RULES: u32 = 1;
+
 /// How a seed was made, kept beside what it holds.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Made {
+    /// The [`RULES`] it was made by; 0 for a seed made before they were
+    /// recorded.
+    #[serde(default)]
+    pub(super) rules: u32,
     /// The paths it holds nothing at: what no seed kept then, and what the
     /// project excluded.
     pub(super) without: Vec<String>,
@@ -50,8 +60,9 @@ pub fn start_from(
 
 /// How the project's seed in `store` was made, while `settings` allow a
 /// workspace to start from it and the engine can (`usable`): seeds are on,
-/// and it was made without every path that no seed keeps now or that they
-/// exclude. A seed either refuses is removed. The caller holds [`STORE`].
+/// it was made by the rules of now ([`RULES`]), and without every path that
+/// no seed keeps now or that they exclude. A seed either refuses is removed.
+/// The caller holds [`STORE`].
 pub(super) fn seed_in_force(
     store: &Path,
     settings: &SeedSettings,
@@ -63,6 +74,7 @@ pub(super) fn seed_in_force(
     }
     let made: Made = read_json(&seed.join(MADE));
     let allowed = settings.enabled
+        && made.rules == RULES
         && made_without(settings)
             .iter()
             .all(|path| made.without.contains(path));
@@ -102,6 +114,7 @@ pub(super) fn publish(
 #[cfg(all(test, target_os = "macos"))]
 pub fn record_made_now(seed: &Path) {
     let made = Made {
+        rules: RULES,
         without: made_without(&SeedSettings::default()),
         for_request: None,
     };

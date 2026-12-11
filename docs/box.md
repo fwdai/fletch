@@ -167,7 +167,8 @@ the local file's `enabled` stands over the team's and the exclusions of both
 add up. An excluded path is removed from whatever was kept, whether it is an
 ignored directory, inside one or above one. A seed made before a path was
 excluded (by the project, or by Fletch for every project, as sub-agent
-worktrees are), or of a project that turned seeds off, is removed the next
+worktrees are), by earlier rules of what a seed keeps (`made.json` records
+their number), or of a project that turned seeds off, is removed the next
 time it would be used, and the next box to stop cleanly makes the first seed
 again.
 What still reaches a seed: a large ignored directory nobody excluded, within
