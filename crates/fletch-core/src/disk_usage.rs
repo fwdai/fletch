@@ -59,21 +59,11 @@ pub fn held(dir: &Path) -> io::Result<Held> {
 // What `statvfs` counts in is 32 bits wide on macOS and 64 on Linux.
 #[allow(clippy::useless_conversion)]
 pub fn volume(path: &Path) -> io::Result<Volume> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-    let mut stat = std::mem::MaybeUninit::<nix::libc::statvfs>::uninit();
-    // SAFETY: `path` is a NUL-terminated string and `stat` is room for one
-    // `statvfs`, which the call fills when it answers 0.
-    let stat = unsafe {
-        if nix::libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        stat.assume_init()
-    };
-    let block = u64::from(stat.f_frsize);
+    let stat = nix::sys::statvfs::statvfs(path)?;
+    let block = u64::from(stat.fragment_size());
     Ok(Volume {
-        free_bytes: u64::from(stat.f_bavail).saturating_mul(block),
-        total_bytes: u64::from(stat.f_blocks).saturating_mul(block),
+        free_bytes: u64::from(stat.blocks_available()).saturating_mul(block),
+        total_bytes: u64::from(stat.blocks()).saturating_mul(block),
     })
 }
 
