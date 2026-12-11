@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use super::candidate::Candidate;
 use super::request::{standing_request, withdraw, Request};
 use super::store::{publish, seed_in_force, Made, CANDIDATE_PREFIX, MADE, SEED};
-use super::{forget, is_wanted, want, wanted, AtRest, WORTH_INHERITING_KIB};
+use super::{forget, is_wanted, made_without, want, wanted, AtRest, WORTH_INHERITING_KIB};
 use crate::error::Result;
 use crate::project_file::SeedSettings;
 
@@ -44,9 +44,10 @@ impl AtRest for Workspace {
     }
 }
 
-fn made(without: &[&str], for_request: Option<Request>) -> Made {
+/// How a seed is made of a project that excludes `excluded`.
+fn made(excluded: &[&str], for_request: Option<Request>) -> Made {
     Made {
-        without: without.iter().map(|path| path.to_string()).collect(),
+        without: made_without(&excluding(excluded)),
         for_request,
     }
 }
@@ -115,6 +116,19 @@ fn a_seed_made_before_a_path_was_excluded_is_removed_not_started_from() {
     assert!(in_force(&project, &excluding(&["uploads"])));
 
     assert!(!in_force(&project, &excluding(&["uploads", "certs"])));
+    assert!(!project.join(SEED).exists());
+}
+
+#[test]
+fn a_seed_made_when_sub_agent_worktrees_were_kept_is_removed_not_started_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept_them = Made {
+        without: vec!["uploads".into()],
+        for_request: None,
+    };
+    let project = project_with_seed(dir.path(), b"seed", &kept_them);
+
+    assert!(!in_force(&project, &excluding(&["uploads"])));
     assert!(!project.join(SEED).exists());
 }
 

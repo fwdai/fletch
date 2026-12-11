@@ -16,9 +16,11 @@
 # the workspace the disk came from is left. Ignored files that are not a whole
 # directory (.env, a local database) and ignored directories under the given
 # size (certificates, local settings), since those are a workspace's own. The
-# paths the project excludes, whatever is there. The rest of the home, the
-# mailbox and the launch env files. Docker's store (a workspace's containers,
-# volumes and built images) and the system changes the workspace made.
+# incremental state in a Cargo build directory, the compiler's record of one
+# workspace's edits. The excluded paths, whatever is there. The rest of the
+# home, the mailbox and the launch env files. Docker's store (a workspace's
+# containers, volumes and built images) and the system changes the workspace
+# made.
 #
 # Prints the KiB kept on its last line. Any failure exits non-zero, and the
 # host then discards the disk.
@@ -46,6 +48,11 @@ for checkout in "$WS"/*/; do
       [ "$(du -sk "$checkout/$dir" | cut -f1)" -ge "$WORTH_INHERITING_KIB" ] || continue
       mkdir -p "$KEPT/$name/$(dirname "$dir")"
       mv "$checkout/$dir" "$KEPT/$name/$dir"
+      # Beside each profile's output: in the build directory or, for another
+      # target than the host's, one directory down.
+      if [ -f "$KEPT/$name/$dir/.rustc_info.json" ]; then
+        rm -rf "$KEPT/$name/$dir"/*/incremental "$KEPT/$name/$dir"/*/*/incremental
+      fi
     done
   for excluded; do
     rm -rf "${KEPT:?}/$name/$excluded"

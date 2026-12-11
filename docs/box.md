@@ -130,8 +130,12 @@ user:
   work, branch or commit of that workspace is left; ignored files that are
   not a whole directory (`.env`, a local database); ignored directories
   under 1 MiB (certificates, local settings), which save nothing and are a
-  workspace's own; the paths the project excludes; Fletch's own index
-  (`.codegraph`); the rest of the home, the mailbox and the launch env files;
+  workspace's own; the incremental state in a Cargo build directory
+  (`target/<profile>/incremental`), the compiler's record of one workspace's
+  edits; an agent CLI's sub-agent worktrees (`.claude/worktrees`), each a
+  checkout of its own with its own build; the paths the project excludes;
+  Fletch's own index (`.codegraph`); the rest of the home, the mailbox and
+  the launch env files;
   Docker's store (`/data/docker`: a workspace's containers, volumes and the
   images it built hold its work) and the system changes (`/data/sys`).
 
@@ -162,8 +166,10 @@ Both only narrow what a new box starts with, so they apply without approval;
 the local file's `enabled` stands over the team's and the exclusions of both
 add up. An excluded path is removed from whatever was kept, whether it is an
 ignored directory, inside one or above one. A seed made before a path was
-excluded, or of a project that turned seeds off, is removed the next time it
-would be used, and the next box to stop cleanly makes the first seed again.
+excluded (by the project, or by Fletch for every project, as sub-agent
+worktrees are), or of a project that turned seeds off, is removed the next
+time it would be used, and the next box to stop cleanly makes the first seed
+again.
 What still reaches a seed: a large ignored directory nobody excluded, within
 the same project, user and machine.
 
