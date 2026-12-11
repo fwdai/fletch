@@ -95,6 +95,20 @@ describe("Settings › Storage", () => {
     expect(rowNames()).toEqual(["broken", "Nothing shared yet"]);
   });
 
+  it("shows nothing stale when measuring again fails", async () => {
+    mount([workspace("acadia"), workspace("bali")], { acadia: held(4), bali: held(8) });
+    await screen.findByText("4.0 GB");
+    await vi.waitFor(() => expect(screen.queryByText("Measuring…")).toBeNull());
+
+    vi.spyOn(api, "storageOverview").mockRejectedValue(new Error("offline"));
+    fireEvent.click(screen.getByLabelText("Measure again"));
+
+    await screen.findByText("Could not read this Mac's storage.");
+    expect(screen.queryByText("Measuring…")).toBeNull();
+    expect(rowNames()).toEqual([]);
+    expect(screen.queryByText("146 GB of 994 GB")).toBeNull();
+  });
+
   it("measures again on request", async () => {
     const measure = mount([workspace("acadia")], { acadia: held(4) });
     await screen.findByText("4.0 GB");

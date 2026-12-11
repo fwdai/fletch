@@ -214,7 +214,15 @@ mod imp {
                 bytes.unwrap_or(0)
             };
             let allocated_bytes = size(file & libc::ATTR_FILE_ALLOCSIZE != 0);
-            let own_bytes = size(fork & libc::ATTR_CMNEXT_PRIVATESIZE != 0);
+            // A file system that cannot tell what is shared returns no
+            // private size: all of the file is its own there.
+            let knows_shared = fork & libc::ATTR_CMNEXT_PRIVATESIZE != 0;
+            let private_bytes = size(knows_shared);
+            let own_bytes = if knows_shared {
+                private_bytes
+            } else {
+                allocated_bytes
+            };
             let entry = Entry {
                 allocated_bytes: if failed { 0 } else { allocated_bytes },
                 own_bytes: if failed { 0 } else { own_bytes },
@@ -238,6 +246,61 @@ mod imp {
 
     fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
         bytes_at(bytes, at).map(u64::from_ne_bytes)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const VREG: u32 = 1;
+
+        /// One entry as `getattrlistbulk` packs it: a file or a directory
+        /// named `name`, allocated `allocated` bytes when it is a file, with
+        /// the private size its file system reports, when it reports one.
+        fn packed(name: &str, kind: u32, allocated: Option<u64>, private: Option<u64>) -> Vec<u8> {
+            let common = libc::ATTR_CMN_NAME | ATTR_CMN_ERROR | libc::ATTR_CMN_OBJTYPE;
+            let file = allocated.map_or(0, |_| libc::ATTR_FILE_ALLOCSIZE);
+            let fork = private.map_or(0, |_| libc::ATTR_CMNEXT_PRIVATESIZE);
+            let sizes = allocated.into_iter().chain(private);
+            let sizes: Vec<u8> = sizes.flat_map(u64::to_ne_bytes).collect();
+            // After the reference to it: the object type and the sizes.
+            let name_offset = 8 + 4 + sizes.len();
+            let mut entry = Vec::new();
+            for word in [common, 0, 0, file, fork, 0] {
+                entry.extend(word.to_ne_bytes());
+            }
+            entry.extend((name_offset as i32).to_ne_bytes());
+            entry.extend((name.len() as u32 + 1).to_ne_bytes());
+            entry.extend(kind.to_ne_bytes());
+            entry.extend(sizes);
+            entry.extend(name.as_bytes());
+            entry.push(0);
+            let length = (entry.len() + 4) as u32;
+            [length.to_ne_bytes().to_vec(), entry].concat()
+        }
+
+        #[test]
+        fn a_file_owns_its_private_size_or_all_of_it_where_none_is_reported() {
+            let entries = [
+                packed("cloned.rlib", VREG, Some(4096), Some(0)),
+                packed("on-exfat.rlib", VREG, Some(8192), None),
+                packed("deps", VDIR, None, None),
+            ]
+            .concat();
+
+            let (cloned, rest) = Entry::read(&entries).unwrap();
+            assert_eq!((cloned.allocated_bytes, cloned.own_bytes), (4096, 0));
+            assert!(cloned.subdir.is_none());
+
+            let (unshared, rest) = Entry::read(rest).unwrap();
+            assert_eq!((unshared.allocated_bytes, unshared.own_bytes), (8192, 8192));
+
+            let (dir, rest) = Entry::read(rest).unwrap();
+            assert_eq!((dir.allocated_bytes, dir.own_bytes), (0, 0));
+            assert_eq!(dir.subdir.as_deref(), Some(c"deps"));
+            assert!(rest.is_empty());
+            assert!(Entry::read(rest).is_none());
+        }
     }
 }
 

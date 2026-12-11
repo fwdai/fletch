@@ -63,28 +63,32 @@ export function StoragePane() {
         </SetRow>
       </SetGroup>
 
-      <SetGroup
-        label="Workspaces"
-        sub="What archiving each one frees. Build output it shares goes only when every workspace holding it does."
-      >
-        {workspaces.map((item) => (
-          <StorageRow key={item.id} item={item} sub={projectName.get(item.projectId)} />
-        ))}
-        {workspaces.length === 0 && !measuring && (
-          <SetRow compact title="No workspaces on this Mac" />
-        )}
-      </SetGroup>
+      {!failed && (
+        <>
+          <SetGroup
+            label="Workspaces"
+            sub="What archiving each one frees. Build output it shares goes only when every workspace holding it does."
+          >
+            {workspaces.map((item) => (
+              <StorageRow key={item.id} item={item} sub={projectName.get(item.projectId)} />
+            ))}
+            {workspaces.length === 0 && !measuring && (
+              <SetRow compact title="No workspaces on this Mac" />
+            )}
+          </SetGroup>
 
-      <SetGroup
-        label="Shared by project"
-        sub="The build output new workspaces start from, and package downloads."
-        last
-      >
-        {projects.map((item) => (
-          <StorageRow key={item.id} item={item} />
-        ))}
-        {projects.length === 0 && !measuring && <SetRow compact title="Nothing shared yet" />}
-      </SetGroup>
+          <SetGroup
+            label="Shared by project"
+            sub="The build output new workspaces start from, and package downloads."
+            last
+          >
+            {projects.map((item) => (
+              <StorageRow key={item.id} item={item} />
+            ))}
+            {projects.length === 0 && !measuring && <SetRow compact title="Nothing shared yet" />}
+          </SetGroup>
+        </>
+      )}
     </div>
   );
 }

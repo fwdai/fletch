@@ -21,6 +21,7 @@ export function useStorage() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: `run` starts a new measurement.
   useEffect(() => {
     let stale = false;
+    setOverview(null);
     setHeld({});
     setMeasuring(true);
     setFailed(false);
