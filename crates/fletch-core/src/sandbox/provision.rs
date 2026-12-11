@@ -541,7 +541,7 @@ where
         rewrite_origin(spec.source_repo, spec.dest).await?;
         seed_identity(spec.source_repo, spec.dest).await?;
         freeze_unsigned(spec.dest).await?;
-        install_delegation_hooks(spec.dest).await?;
+        install_hooks(spec.dest).await?;
         crate::attribution::install_hook(spec.dest).await?;
         // Snapshot before the checkout so the cleanup below can tell the heads
         // `git clone` handed us from any branch the checkout step creates. A
@@ -750,8 +750,8 @@ async fn prune_inherited_heads(dest: &Path, inherited: &[String]) {
     }
 }
 
-/// Install Fletch's delegation-signal git hooks into the checkout's
-/// `.git/hooks`.
+/// Install Fletch's git hooks into the checkout's `.git/hooks`: the
+/// delegation signals below, and [`WORKTREE_START_HOOK`].
 ///
 /// With local git mutations (commit, merge, conflict-resolve) now running as
 /// native sandboxed git rather than host RPC ops, the old "a mutating RPC op
@@ -762,21 +762,21 @@ async fn prune_inherited_heads(dest: &Path, inherited: &[String]) {
 /// host relays an `agent:git-action` event — exactly what the panel's
 /// delegation tracking consumes.
 ///
-/// Contained by two independent mechanisms. Every host-side git invocation
+/// All are contained by two independent mechanisms. Every host-side git invocation
 /// carries `core.hooksPath=/dev/null` from the spawn seam
 /// (`git::hardening`), so these hooks never fire on the host — only on the
 /// agent's sandboxed git, where any command they run is already inside the
 /// sandbox. And `.git/hooks` is denied writable to the agent in the first place
 /// (`sandbox::policy::GIT_EXEC_CONFIG_DIRS`), so the payload cannot be replaced
-/// after this install. The hook is best-effort and always
+/// after this install. Each hook is best-effort and always
 /// exits 0, so a missing mailbox or a slow write can never fail the agent's
-/// commit. Installed only for checkouts Fletch made; a linked worktree's hooks
+/// git operation. Installed only for checkouts Fletch made; a linked worktree's hooks
 /// live in the user's real repo and must never be touched.
 ///
 /// Written through the checkout's executor (`exec::Executor::write_beneath`),
 /// executable, with any missing directory created: on the host without
 /// following a link the agent planted, in a box where the checkout lives.
-async fn install_delegation_hooks(dest: &Path) -> Result<()> {
+async fn install_hooks(dest: &Path) -> Result<()> {
     // post-merge fires on a completed clean `git merge` (fast-forward or merge
     // commit): the action is unambiguously a base merge.
     //
@@ -792,6 +792,7 @@ async fn install_delegation_hooks(dest: &Path) -> Result<()> {
             delegation_hook_script(r#"action="git_update_branch""#),
         ),
         ("post-commit", delegation_hook_script(POST_COMMIT_ACTION)),
+        ("post-checkout", worktree_start_hook_script()),
     ];
     let dest = dest.to_path_buf();
     tokio::task::spawn_blocking(move || -> Result<()> {
@@ -804,8 +805,65 @@ async fn install_delegation_hooks(dest: &Path) -> Result<()> {
         Ok(())
     })
     .await
-    .map_err(|e| Error::Other(format!("delegation hooks task: {e}")))?
+    .map_err(|e| Error::Other(format!("git hooks task: {e}")))?
 }
+
+/// The post-checkout hook: a linked worktree made inside the checkout (an
+/// agent CLI's sub-agent worktree, `.claude/worktrees/<name>`) starts with
+/// the directories git ignores as a whole in the checkout (`target`,
+/// `node_modules`, build output), as clones that share the checkout's blocks.
+/// A build in the worktree then starts from the checkout's and takes space
+/// only for what it changes, where it would otherwise be a whole build of
+/// its own.
+///
+/// It acts once per worktree, on the first checkout in it (`git worktree add`,
+/// or the checkout that follows `--no-checkout`), which the mark it leaves in
+/// the worktree's git directory records. Left out: a directory the worktree is
+/// in (`.claude` itself, when the project ignores it), Fletch's own index, a
+/// name git had to quote, anything the worktree already holds, and a
+/// directory the worktree's own ignore rules do not cover (its base may ignore
+/// less than the checkout does), which would show there as untracked. Only on
+/// macOS, where a clone shares blocks: a box's disk is ext4, which cannot.
+///
+/// It runs in git's own process, so `git worktree add` returns once the clones
+/// are made: about a minute for a build directory of 200,000 files.
+fn worktree_start_hook_script() -> String {
+    WORKTREE_START_HOOK.replace("{index_dir}", crate::codegraph::INDEX_DIR)
+}
+
+/// The body of [`worktree_start_hook_script`], but for Fletch's index name.
+/// POSIX `sh`. `cp -c` clones a file (`clonefile(2)`), and `-R` keeps a link
+/// a link.
+const WORKTREE_START_HOOK: &str = r#"#!/bin/sh
+# Fletch-managed: a worktree made inside this checkout (a sub-agent's) starts
+# with the checkout's build output, as clones that share its blocks. Runs once
+# per worktree. Best-effort; never fails the git operation. Do not edit:
+# reinstalled on provision.
+[ "$(uname -s)" = Darwin ] || exit 0
+git_dir=$(git rev-parse --absolute-git-dir 2>/dev/null) || exit 0
+common=$(cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || exit 0
+[ "$git_dir" != "$common" ] || exit 0
+worktree=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+checkout=${common%/.git}
+case "$worktree/" in "$checkout/"?*) ;; *) exit 0 ;; esac
+mark="$git_dir/fletch-started"
+[ ! -e "$mark" ] || exit 0
+: > "$mark" 2>/dev/null || exit 0
+(
+  unset $(git rev-parse --local-env-vars 2>/dev/null)
+  git -C "$checkout" ls-files --others --ignored --exclude-standard --directory 2>/dev/null
+) | while IFS= read -r ignored; do
+  case "$ignored" in '"'*) continue ;; */) ;; *) continue ;; esac
+  dir=${ignored%/}
+  [ "${dir##*/}" != "{index_dir}" ] || continue
+  case "$worktree/" in "$checkout/$dir/"*) continue ;; esac
+  [ ! -e "$worktree/$dir" ] && [ ! -L "$worktree/$dir" ] || continue
+  git check-ignore -q -- "$ignored" 2>/dev/null || continue
+  mkdir -p "$(dirname "$worktree/$dir")" 2>/dev/null || continue
+  /bin/cp -cR "$checkout/$dir" "$worktree/$dir" 2>/dev/null || rm -rf "$worktree/$dir"
+done
+exit 0
+"#;
 
 /// post-commit's `set_action`: a merge-completion commit has a second parent.
 const POST_COMMIT_ACTION: &str = concat!(
@@ -1575,6 +1633,103 @@ mod tests {
         );
         assert!(post_commit.contains(r#"action="git_update_branch""#));
         assert!(post_commit.contains(r#"action="git_commit""#));
+    }
+
+    /// Git as the agent runs it: with the checkout's hooks.
+    #[cfg(target_os = "macos")]
+    fn agent_git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_worktree_made_in_a_checkout_starts_with_its_ignored_directories_once() {
+        let td = tempfile::tempdir().unwrap();
+        let (repo, _first, head) = fixture_repo(td.path());
+        let dest = td.path().join("clone");
+        let spec = CheckoutSpec {
+            source_repo: &repo,
+            base_ref: &head,
+            dest: &dest,
+        };
+        provision(&spec).await.unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = dest.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            ".gitignore",
+            "target/\nnode_modules/\n.claude/\n.codegraph/\n*.log\n",
+        );
+        write("target/debug/deps/libdep.rlib", "built");
+        write("packages/app/node_modules/dep/index.js", "installed");
+        write(".claude/skills/blob", "skill");
+        write(".codegraph/index.db", "index");
+        write("app.log", "log");
+        run(&dest, &["add", ".gitignore"]);
+        run(&dest, &["commit", "-q", "-m", "ignore build output"]);
+        // Ignored in the checkout only: its base, and so the worktree's, does
+        // not ignore it.
+        write(
+            ".gitignore",
+            "target/\nnode_modules/\n.claude/\n.codegraph/\n*.log\ndist/\n",
+        );
+        write("dist/bundle.js", "bundled");
+        std::os::unix::fs::symlink("deps", dest.join("target/debug/latest")).unwrap();
+
+        let worktree = dest.join(".claude/worktrees/agent-a1");
+        agent_git(
+            &dest,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                ".claude/worktrees/agent-a1",
+            ],
+        );
+
+        let read = |rel: &str| std::fs::read_to_string(worktree.join(rel)).unwrap_or_default();
+        assert_eq!(read("a.txt"), "one");
+        assert_eq!(read("target/debug/deps/libdep.rlib"), "built");
+        assert_eq!(read("packages/app/node_modules/dep/index.js"), "installed");
+        assert_eq!(
+            std::fs::read_link(worktree.join("target/debug/latest")).unwrap(),
+            Path::new("deps")
+        );
+        for left_out in [".claude", ".codegraph", "app.log", "dist"] {
+            assert!(!worktree.join(left_out).exists(), "{left_out} was cloned");
+        }
+        assert_eq!(
+            run(&worktree, &["status", "--porcelain"]),
+            "",
+            "a worktree nothing was done in is still clean, so the CLI may remove it"
+        );
+
+        std::fs::write(worktree.join("target/debug/deps/libdep.rlib"), "rebuilt").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dest.join("target/debug/deps/libdep.rlib")).unwrap(),
+            "built",
+            "a clone is the worktree's own"
+        );
+
+        std::fs::remove_dir_all(worktree.join("target")).unwrap();
+        agent_git(&worktree, &["checkout", "-q", "--detach", "HEAD~1"]);
+        assert!(!worktree.join("target").exists(), "only the first checkout");
+
+        agent_git(&dest, &["checkout", "-q", "-b", "other"]);
+        assert!(!dest.join("fletch-started").exists());
+        assert!(!dest.join(".git/fletch-started").exists());
     }
 
     #[tokio::test]
