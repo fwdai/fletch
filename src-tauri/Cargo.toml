@@ -1,6 +1,6 @@
 [package]
 name = "fletch"
-version = "0.8.32"
+version = "0.8.33"
 description = "Spawn coding agents in isolated sandboxes"
 authors = ["Alex Chaplinsky", "fwdai.org"]
 license = "AGPL-3.0-only"
