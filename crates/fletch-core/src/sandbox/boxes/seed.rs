@@ -324,6 +324,7 @@ mod tests {
         let project = dir.join("project");
         std::fs::create_dir_all(project.join("seed")).unwrap();
         std::fs::write(project.join("seed").join(DISK), disk).unwrap();
+        seed::record_made_now(&project.join("seed"));
         let project_id = uuid::Uuid::new_v4().to_string();
         crate::project_file::set_seed_settings(&project_id, Default::default());
         (project, project_id)

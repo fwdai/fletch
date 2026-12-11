@@ -5,7 +5,7 @@ use fletch_box::disks;
 use serde::{Deserialize, Serialize};
 
 use super::request::Request;
-use super::{read_json, shares_blocks, STORE};
+use super::{made_without, read_json, shares_blocks, STORE};
 use crate::project_file::SeedSettings;
 
 pub(super) const SEED: &str = "seed";
@@ -15,7 +15,8 @@ pub(super) const MADE: &str = "made.json";
 /// How a seed was made, kept beside what it holds.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Made {
-    /// The paths the project excluded then.
+    /// The paths it holds nothing at: what no seed kept then, and what the
+    /// project excluded.
     pub(super) without: Vec<String>,
     /// The request it answers; none for a project's first seed.
     pub(super) for_request: Option<Request>,
@@ -49,8 +50,8 @@ pub fn start_from(
 
 /// How the project's seed in `store` was made, while `settings` allow a
 /// workspace to start from it and the engine can (`usable`): seeds are on,
-/// and it was made without every path they exclude now. A seed either
-/// refuses is removed. The caller holds [`STORE`].
+/// and it was made without every path that no seed keeps now or that they
+/// exclude. A seed either refuses is removed. The caller holds [`STORE`].
 pub(super) fn seed_in_force(
     store: &Path,
     settings: &SeedSettings,
@@ -62,8 +63,7 @@ pub(super) fn seed_in_force(
     }
     let made: Made = read_json(&seed.join(MADE));
     let allowed = settings.enabled
-        && settings
-            .exclude
+        && made_without(settings)
             .iter()
             .all(|path| made.without.contains(path));
     if allowed && usable(&seed) {
@@ -95,6 +95,17 @@ pub(super) fn publish(
     let previous_seed = candidate;
     let _ = std::fs::remove_dir_all(previous_seed);
     Ok(())
+}
+
+/// Records beside what `seed` holds that it was made as a seed is now, of a
+/// project that excludes nothing.
+#[cfg(test)]
+pub fn record_made_now(seed: &Path) {
+    let made = Made {
+        without: made_without(&SeedSettings::default()),
+        for_request: None,
+    };
+    std::fs::write(seed.join(MADE), serde_json::to_vec(&made).unwrap()).unwrap();
 }
 
 /// Removes the candidates an earlier run of the app left in the stores under

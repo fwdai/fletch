@@ -212,8 +212,9 @@ only once its pull request merges into the default branch, at once if no turn
 runs, else at that turn's end, or at the next start if the app quit first.
 What is kept, in each checkout (each directory of the workspace that is a git
 top level): the directories git ignores as a whole that hold at least 1 MiB,
-where they were, but for Fletch's own `.codegraph` and the paths the project
-excludes. These are the box's rules (`boxes/seed.sh`) plus one: a directory
+where they were, but for Fletch's own `.codegraph`, a Cargo build directory's
+incremental state, sub-agent worktrees (`.claude/worktrees`) and the paths the
+project excludes. These are the box's rules (`boxes/seed.sh`) plus one: a directory
 tied to its path, which holds an executable whose `#!` line names the
 workspace (a virtualenv's scripts), is not kept. Nothing in a checkout is read
 through a link: a link is kept as the link, and a directory git lists through

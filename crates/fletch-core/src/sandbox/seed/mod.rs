@@ -43,14 +43,29 @@ use std::path::Path;
 use parking_lot::Mutex;
 
 use crate::error::Result;
+use crate::project_file::SeedSettings;
 
 pub use candidate::offer;
 pub use request::{forget, is_wanted, want, wanted};
+#[cfg(test)]
+pub use store::record_made_now;
 pub use store::{remove_abandoned_candidates, start_from, store_of};
 
 /// A directory, or a whole workspace, that keeps less than this has nothing
 /// worth inheriting.
 pub const WORTH_INHERITING_KIB: u64 = 1024;
+
+/// Paths in a checkout no seed keeps, whatever the project says: an agent
+/// CLI's sub-agent worktrees. Each is a checkout of its own with its own
+/// build, tied by its git link to the workspace it was made in.
+const NEVER_KEPT: &[&str] = &[".claude/worktrees"];
+
+/// The paths a seed made under `settings` holds nothing at: [`NEVER_KEPT`]
+/// and the project's exclusions.
+fn made_without(settings: &SeedSettings) -> Vec<String> {
+    let never_kept = NEVER_KEPT.iter().map(|path| path.to_string());
+    never_kept.chain(settings.exclude.iter().cloned()).collect()
+}
 
 /// Serializes every read and write of a project's seed and of a workspace's
 /// request; each is a few file operations.
