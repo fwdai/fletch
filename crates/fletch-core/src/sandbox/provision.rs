@@ -1633,6 +1633,7 @@ mod tests {
     }
 
     /// Git as the agent runs it: with the checkout's hooks.
+    #[cfg(target_os = "macos")]
     fn agent_git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
             .current_dir(dir)
