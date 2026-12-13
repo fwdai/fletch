@@ -5,10 +5,13 @@
 // offers the same connection at the moment it is needed — the skipped row
 // says so. The profile the sign-in returns also fills the account surfaces.
 
-import { Icon } from "@/components/Icon";
+import {
+  GithubConnectButtons,
+  githubConnectedLabel,
+} from "@/components/GithubConnect/ConnectButtons";
 import { Button } from "@/components/ui/Button";
 import { DeviceCode } from "@/components/ui/DeviceCode";
-import type { useGithubConnect } from "@/util/useGithubConnect";
+import type { GithubConnect } from "@/util/useGithubConnect";
 import type { OnboardingSetup } from "../useSetup";
 import { CheckRow } from "./CheckRow";
 import type { CheckState } from "./usePreflight";
@@ -22,14 +25,14 @@ export function GithubRow({
   onSkip,
 }: {
   setup: OnboardingSetup;
-  github: ReturnType<typeof useGithubConnect>;
+  github: GithubConnect;
   state: CheckState;
   active: boolean;
   onInspect: () => void;
   onSkip: () => void;
 }) {
   const { gh } = setup;
-  const { connect, cancel, device, error, busy } = github;
+  const { cancel, device, error, busy } = github;
 
   let detail: string;
   switch (state) {
@@ -40,11 +43,11 @@ export function GithubRow({
       detail = device
         ? "Finish in your browser, then enter this code:"
         : busy
-          ? "Starting GitHub sign-in…"
+          ? "Connecting to GitHub…"
           : "Checking for a GitHub connection…";
       break;
     case "ok":
-      detail = `Connected${gh?.login ? ` as ${gh.login}` : ""}`;
+      detail = githubConnectedLabel(gh);
       break;
     case "skipped":
       detail = "Not now · the Git panel offers it when you open a pull request";
@@ -76,10 +79,7 @@ export function GithubRow({
         <>
           {error && <p className="pf-err">{error}</p>}
           <div className="pf-actions">
-            <Button variant="primary" onClick={() => void connect()}>
-              <Icon name="github" size={13} />
-              {error ? "Try again" : "Connect GitHub"}
-            </Button>
+            <GithubConnectButtons github={github} />
             <Button variant="outline" onClick={onSkip}>
               Not now
             </Button>

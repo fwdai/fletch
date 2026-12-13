@@ -294,51 +294,69 @@ pub async fn device_login(
         }
     };
 
-    // Persist the GitHub token — it authenticates the API client and git's
-    // https transport from now on. A failed write fails the sign-in: the
-    // store is the Keychain on release macOS, which can refuse writes (e.g.
-    // locked keychain), and proceeding would look signed in until quit, then
-    // silently sign out on next launch. The mirror is only set once storage
-    // succeeded.
+    // 4. Read the profile, before anything is kept: a sign-in that fails here
+    //    must leave the connection as it was, which for someone switching
+    //    from the GitHub CLI's login is one that works.
+    let profile = github_profile_for(&http, &access_token).await?;
+
+    // 5. Persist the GitHub token — it authenticates the API client and git's
+    //    https transport from now on. A failed write fails the sign-in: the
+    //    store is the Keychain on release macOS, which can refuse writes (e.g.
+    //    locked keychain), and proceeding would look signed in until quit,
+    //    then silently sign out on next launch. The mirror is only set once
+    //    storage succeeded.
     if provider == "github" {
-        crate::secrets::set(&db.lock(), crate::github::TOKEN_SETTING, &access_token)
-            .map_err(|e| format!("couldn't save your GitHub login: {e}"))?;
-        crate::github::set_token(Some(access_token.clone()));
-    }
-
-    // 4. Read the profile.
-    let profile = match provider {
-        "github" => {
-            let user: serde_json::Value = http
-                .get("https://api.github.com/user")
-                .bearer_auth(&access_token)
-                .header("Accept", "application/vnd.github+json")
-                .send()
-                .await
-                .map_err(|e| e.to_string())?
-                .json()
-                .await
-                .map_err(|e| e.to_string())?;
-            let emails: serde_json::Value = http
-                .get("https://api.github.com/user/emails")
-                .bearer_auth(&access_token)
-                .header("Accept", "application/vnd.github+json")
-                .send()
-                .await
-                .map_err(|e| e.to_string())?
-                .json()
-                .await
-                .unwrap_or_else(|_| serde_json::json!([]));
-            github_profile(&user, &emails)
+        {
+            let conn = db.lock();
+            crate::secrets::set(&conn, crate::github::TOKEN_SETTING, &access_token)
+                .map_err(|e| format!("couldn't save your GitHub login: {e}"))?;
+            // This sign-in is the connection now, not the GitHub CLI's login.
+            crate::github::cli::choose(&conn, false)
+                .map_err(|e| format!("couldn't save your GitHub login: {e}"))?;
         }
-        _ => return Err("unknown provider".into()),
-    };
+        crate::github::set_token(Some(access_token));
+    }
+    Ok(profile)
+}
 
-    // 5. Cache the avatar as a self-contained data URI so it can be stored in
-    //    SQLite and rendered offline. On any failure we drop it (initials show).
-    let mut profile = profile;
+/// The profile of the GitHub user `token` belongs to, its avatar cached as a
+/// self-contained data URI so it can be stored in SQLite and rendered offline
+/// (dropped on any failure: initials show). A token GitHub does not accept is
+/// an error, which makes this the check that a token from elsewhere (the
+/// GitHub CLI's login) works at all.
+pub async fn github_profile_for(
+    http: &reqwest::Client,
+    token: &str,
+) -> Result<OAuthProfile, String> {
+    let resp = http
+        .get("https://api.github.com/user")
+        .bearer_auth(token)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "GitHub did not accept the login ({})",
+            resp.status()
+        ));
+    }
+    let user: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    // Needs `user:email`, which a token from elsewhere may lack: the profile
+    // then falls back to the public address on `/user`.
+    let emails: serde_json::Value = http
+        .get("https://api.github.com/user/emails")
+        .bearer_auth(token)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .unwrap_or_else(|_| serde_json::json!([]));
+    let mut profile = github_profile(&user, &emails);
     if let Some(url) = profile.avatar_url.take() {
-        profile.avatar_url = fetch_avatar_data_uri(&http, provider, &url).await;
+        profile.avatar_url = fetch_avatar_data_uri(http, "github", &url).await;
     }
     Ok(profile)
 }

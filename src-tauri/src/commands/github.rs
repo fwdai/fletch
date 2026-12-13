@@ -86,14 +86,27 @@ pub async fn publish_agent(
     gh::repo_create_and_push(&repo.repo_path, &name, private, None).await
 }
 
-/// Drop the stored GitHub token — the app returns to local-only mode.
+/// Whether the GitHub CLI on this Mac is signed in, so the connect surfaces
+/// can offer its login first.
+#[tauri::command]
+pub async fn gh_cli_login_available() -> Result<bool> {
+    Ok(fletch_core::commands::gh_cli_login_available_impl().await)
+}
+
+/// Connect with the GitHub CLI's login instead of the app's own sign-in.
+#[tauri::command]
+pub async fn github_connect_cli(
+    db: State<'_, Arc<parking_lot::Mutex<rusqlite::Connection>>>,
+) -> Result<fletch_core::oauth::OAuthProfile> {
+    fletch_core::commands::github_connect_cli_impl(db.inner()).await
+}
+
+/// Drop the GitHub connection — the app returns to local-only mode.
 #[tauri::command]
 pub fn github_disconnect(
     db: State<'_, Arc<parking_lot::Mutex<rusqlite::Connection>>>,
 ) -> Result<()> {
-    crate::secrets::delete(&db.lock(), gh::TOKEN_SETTING)?;
-    gh::set_token(None);
-    Ok(())
+    fletch_core::commands::github_disconnect_impl(db.inner())
 }
 
 /// Create a PR for the agent's current branch.

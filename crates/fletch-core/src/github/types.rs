@@ -520,6 +520,10 @@ pub struct GhStatus {
     pub installed: bool,
     pub authenticated: bool,
     pub login: Option<String>,
+    /// Where the token of an authenticated connection came from
+    /// (`client::TokenSource::as_str`): `cli` for the GitHub CLI's login,
+    /// `store` for the app's own sign-in.
+    pub source: Option<&'static str>,
 }
 
 /// One repo for the New Project clone picker.

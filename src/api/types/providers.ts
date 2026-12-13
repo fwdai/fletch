@@ -27,6 +27,10 @@ export interface GhStatus {
   installed: boolean;
   authenticated: boolean;
   login: string | null;
+  /** Where an authenticated connection's token came from: `cli` for the
+   *  GitHub CLI's login, `store` for Fletch's own sign-in. Absent from a host
+   *  that predates it. */
+  source?: string | null;
 }
 
 /** One repo from `gh repo list`, for the clone picker. */

@@ -1,10 +1,14 @@
-/** Why a GitHub device-flow sign-in failed, as a category safe to report.
+/** Why a GitHub connect failed, as a category safe to report.
  *
  *  The raw error is never sent (it can carry a URL, an account handle or a
  *  provider's own wording), so this is what the funnel sees. The strings
- *  matched here are the ones `oauth::device_login` (Rust) and the desktop
- *  shell produce; anything else lands in `other`. */
+ *  matched here are the ones `oauth::device_login`, `github_connect_cli_impl`
+ *  (Rust) and the desktop shell produce; anything else lands in `other`. */
 export type ConnectFailureReason =
+  /** The GitHub CLI had no login to lend by the time it was asked. */
+  | "cli_signed_out"
+  /** GitHub refused the GitHub CLI's token (revoked, expired). */
+  | "cli_rejected"
   /** The build carries no OAuth client id (a local dev build, typically). */
   | "not_configured"
   /** The provider refused to issue a device code at all. */
@@ -26,6 +30,8 @@ export type ConnectFailureReason =
 
 export function connectFailureReason(error: string): ConnectFailureReason {
   const msg = error.toLowerCase();
+  if (msg.includes("github cli is not signed in")) return "cli_signed_out";
+  if (msg.includes("did not accept the login")) return "cli_rejected";
   if (msg.includes("not configured")) return "not_configured";
   if (msg.includes("device code request rejected")) return "device_code_rejected";
   if (msg.includes("device code expired")) return "expired";

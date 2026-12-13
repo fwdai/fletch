@@ -444,7 +444,10 @@ cannot go quietly unstated the way a doc caveat can. The
   sandbox. They are brokered: the agent writes a request to its RPC mailbox, and
   Fletch runs the operation **host-side**, where the credentials live
   (`rpc/git.rs`, ops `git_push`, `open_pr`, `git_fetch`). Credentials never enter
-  the sandbox. Under seatbelt the profile also withholds your own, at their
+  the sandbox. That holds whichever token the host publishes with: the one
+  Fletch's own sign-in stored, or the GitHub CLI's login when you connected
+  with it, which the host asks `gh` for itself (`github/cli.rs`) and no agent
+  can read. Under seatbelt the profile also withholds your own, at their
   standard locations: `~/.ssh` and the launchd ssh-agent socket (`SSH_AUTH_SOCK`
   is dropped from the agent's env), the `gh` CLI login (`~/.config/gh`, plus
   `$XDG_CONFIG_HOME/gh` and `$GH_CONFIG_DIR` when set), git's stored credentials

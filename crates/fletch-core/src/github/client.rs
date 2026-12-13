@@ -3,8 +3,9 @@
 //! transport. Endpoint knowledge lives in `github::` (the parent module);
 //! everything here is transport.
 //!
-//! The token comes from the app's own OAuth device flow (`repo` + `workflow`
-//! scopes) and is
+//! The token comes from the GitHub CLI's login when the user chose that
+//! (`super::cli`; read from `gh` each time, never persisted), else from the
+//! app's own OAuth device flow (`repo` + `workflow` scopes), which is
 //! persisted via `crate::secrets` — the OS keychain on release macOS builds,
 //! the `settings` table in dev — isolated behind `set_token`/`token` so the
 //! storage backend never leaks into API code. The token must never appear in
@@ -111,11 +112,17 @@ static SEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 /// Also drops the cached viewer login — it belongs to the old token — and
 /// seals the mirror against any still-pending startup seed.
 pub fn set_token(token: Option<String>) {
+    // Whatever supplied the boot-time token, this one is the stored one.
+    set_token_from(token, TokenSource::Store);
+}
+
+/// [`set_token`] for a token that is not the stored one, recording where it
+/// came from.
+pub fn set_token_from(token: Option<String>, source: TokenSource) {
     {
         let mut w = token_registry().write().unwrap();
         SEALED.store(true, std::sync::atomic::Ordering::SeqCst);
-        // Whatever supplied the boot-time token, this one is the stored one.
-        *w = clean(token).map(|t| (t, TokenSource::Store));
+        *w = clean(token).map(|t| (t, source));
     }
     set_cached_login(None);
     // Conditional-GET bodies belong to the old token's view of the world.
@@ -160,12 +167,14 @@ pub fn token_source() -> Option<TokenSource> {
 
 /// Where the in-process token came from. A headless host can be handed one
 /// out-of-band — `FLETCH_GITHUB_TOKEN`, or a systemd credential — to keep it
-/// out of its database entirely; everything else comes from the secret store,
-/// which is what a sign-in writes.
+/// out of its database entirely; the GitHub CLI's login is read from `gh`
+/// (`super::cli`); everything else comes from the secret store, which is what
+/// a sign-in writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenSource {
     Env,
     Credential,
+    Cli,
     Store,
 }
 
@@ -174,6 +183,7 @@ impl TokenSource {
         match self {
             Self::Env => "env",
             Self::Credential => "credential",
+            Self::Cli => "cli",
             Self::Store => "store",
         }
     }

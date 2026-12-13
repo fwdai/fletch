@@ -14,6 +14,7 @@
 //! review threads) carry over verbatim, and the pure parsers below are the
 //! same ones that parsed gh's output.
 
+pub mod cli;
 pub mod client;
 pub mod closes;
 

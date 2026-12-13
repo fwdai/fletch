@@ -1301,6 +1301,8 @@ pub fn run() {
             commands::clone_repo,
             commands::create_repo,
             commands::publish_agent,
+            commands::gh_cli_login_available,
+            commands::github_connect_cli,
             commands::github_disconnect,
             commands::spawn_agent,
             commands::fork_agent,

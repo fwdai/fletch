@@ -1,9 +1,9 @@
 import type { GhStatus } from "@/api";
+import { GithubConnectButtons } from "@/components/GithubConnect/ConnectButtons";
 import { Icon } from "@/components/Icon";
 import { Button } from "@/components/ui/Button";
 import { DeviceCode } from "@/components/ui/DeviceCode";
 import { ModalBody } from "@/components/ui/Modal";
-import { Spinner } from "@/components/ui/Spinner";
 import { useGithubConnect } from "@/util/useGithubConnect";
 
 /** Shared state passed from the modal shell to each view. */
@@ -51,11 +51,12 @@ export function DestRow({
   );
 }
 
-/** Connect-GitHub prompt for a flow that genuinely needs it (cloning). Runs
- *  the device flow inline: on success the store's `github` flips and the
- *  parent view re-renders to the real form — no dialog reopen. */
+/** Connect-GitHub prompt for a flow that genuinely needs it (cloning). Connects
+ *  inline: on success the store's `github` flips and the parent view
+ *  re-renders to the real form — no dialog reopen. */
 export function ConnectGitHub({ what }: { what: string }) {
-  const { connect, cancel, device, error, busy } = useGithubConnect(undefined, "new_project");
+  const github = useGithubConnect(undefined, "new_project");
+  const { cancel, device, error } = github;
   return (
     <ModalBody>
       <div className="np-gate flex-center">
@@ -70,16 +71,9 @@ export function ConnectGitHub({ what }: { what: string }) {
           </>
         ) : error ? (
           <>
-            <div className="np-gate-t text-base">Sign-in failed</div>
+            <div className="np-gate-t text-base">Couldn’t connect</div>
             <div className="np-gate-s text-sm">{error}</div>
-            <Button
-              variant="primary"
-              size="lg"
-              className="np-gate-cta"
-              onClick={() => void connect()}
-            >
-              Try again
-            </Button>
+            <GithubConnectButtons github={github} size="lg" className="np-gate-cta" />
           </>
         ) : (
           <>
@@ -88,23 +82,7 @@ export function ConnectGitHub({ what }: { what: string }) {
               Fletch works fully offline for local projects. Connect GitHub when you want to clone,
               push, or open pull requests.
             </div>
-            <Button
-              variant="primary"
-              size="lg"
-              className="np-gate-cta"
-              disabled={!!busy}
-              onClick={() => void connect()}
-            >
-              {busy ? (
-                <>
-                  <Spinner /> Connecting…
-                </>
-              ) : (
-                <>
-                  <Icon name="github" size={14} /> Connect GitHub
-                </>
-              )}
-            </Button>
+            <GithubConnectButtons github={github} size="lg" className="np-gate-cta" />
           </>
         )}
       </div>

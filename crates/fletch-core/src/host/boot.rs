@@ -471,7 +471,13 @@ pub fn boot(cfg: BootConfig) -> Result<Engine, BootError> {
     // Seed the in-process GitHub token so API calls and git network auth work
     // without a DB handle (updated on sign-in). A headless host may be handed
     // one out-of-band instead, to keep it out of the database entirely — then
-    // that value is used for this process's lifetime and never written.
+    // that value is used for this process's lifetime and never written. A user
+    // who connected with the GitHub CLI's login has no stored token: `gh` is
+    // asked for it, off the boot path.
+    let cli_login = github::cli::parse_preferred(
+        database::get_setting(&db.lock(), github::cli::SOURCE_SETTING).as_deref(),
+    );
+    github::cli::set_preferred(cli_login);
     match headless
         .then(|| {
             supplied_github_token(
@@ -482,6 +488,9 @@ pub fn boot(cfg: BootConfig) -> Result<Engine, BootError> {
         .flatten()
     {
         Some((token, source)) => github::client::seed_token_from(Some(token), source),
+        None if cli_login => {
+            crate::host::spawn(github::cli::sync());
+        }
         None => seed_secret_mirror(&db, github::TOKEN_SETTING, github::seed_token),
     }
     // Same for the Linear API key, so the issue adapters — reached from poll
