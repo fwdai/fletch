@@ -65,7 +65,7 @@ If you want to fire off a dozen agents and merge whatever comes back, there are 
 ## Quick start
 
 1. **[Download Fletch](https://fletch.sh)**: universal binary, signed, notarized, self-updating.
-2. Onboarding checks the three things you need — `git`, GitHub access, and at least one agent CLI — and can set each up in place: install git or an agent CLI for you, and connect GitHub with a device code (no GitHub CLI involved).
+2. Onboarding checks the three things you need — `git`, GitHub access, and at least one agent CLI — and can set each up in place: install git or an agent CLI for you, and connect GitHub with the login your GitHub CLI already has, or with a device code when there is no GitHub CLI.
 3. Point Fletch at a repo and spawn an agent with a task, or define a workflow and launch it.
 
 Requires macOS 13+. Nothing else to install: the Linux VM image downloads itself in the background, and agents run under Seatbelt until it is in.

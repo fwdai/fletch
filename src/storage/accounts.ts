@@ -75,7 +75,10 @@ export interface OAuthProfile {
 }
 
 /** Persist identity fetched from an OAuth provider onto the single account.
- *  Splits the provider display name into first/last for the profile fields. */
+ *  Splits the provider display name into first/last for the profile fields.
+ *  A profile with no email leaves the stored one alone: a GitHub CLI login may
+ *  not be allowed to read a private address, and that is not a reason to
+ *  forget the one already on file. */
 export async function linkOAuthAccount(id: string, profile: OAuthProfile): Promise<void> {
   const full = (profile.name ?? "").trim();
   const space = full.indexOf(" ");
@@ -90,7 +93,7 @@ export async function linkOAuthAccount(id: string, profile: OAuthProfile): Promi
       name: full,
       first_name: firstName,
       last_name: lastName,
-      email: profile.email,
+      ...(profile.email ? { email: profile.email } : {}),
       avatar_url: profile.avatar_url,
     },
   );

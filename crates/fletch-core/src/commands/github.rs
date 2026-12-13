@@ -3,11 +3,18 @@
 //! the fast live tick).
 
 use std::path::Path;
+use std::time::Duration;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::github::{self as gh, GhRepoSummary, GhStatus, PrState};
 use crate::new_project;
+use crate::oauth::OAuthProfile;
 use crate::supervisor::Supervisor;
+use crate::DbState;
+
+/// Ceiling on the profile read that checks a GitHub CLI login before it is
+/// adopted: three small requests, so it only trips on a stalled connection.
+const PROFILE_TIMEOUT: Duration = Duration::from_secs(30);
 
 use super::files::{agent_repo_checkout, agent_repo_checkout_opt};
 
@@ -15,6 +22,56 @@ use super::files::{agent_repo_checkout, agent_repo_checkout_opt};
 /// flow's gating (clone and create both need the API).
 pub async fn gh_status_impl() -> Result<GhStatus> {
     gh::auth_status().await
+}
+
+/// Whether the GitHub CLI on this machine is signed in — what decides if
+/// connecting with its login is offered ahead of the app's own sign-in.
+pub async fn gh_cli_login_available_impl() -> bool {
+    matches!(gh::cli::login().await, gh::cli::Login::Token(_))
+}
+
+/// Connect with the GitHub CLI's login: its token becomes the app's, read from
+/// `gh` again at every start and never stored, and a token an earlier sign-in
+/// stored is dropped. Returns the profile, as a device-flow sign-in does.
+pub async fn github_connect_cli_impl(db: &DbState) -> Result<OAuthProfile> {
+    let gh::cli::Login::Token(token) = gh::cli::login().await else {
+        return Err(Error::Gh(
+            "the GitHub CLI is not signed in — run `gh auth login` in a terminal, or sign in \
+             with GitHub here instead"
+                .into(),
+        ));
+    };
+    let http = reqwest::Client::builder()
+        .user_agent("Fletch")
+        .timeout(PROFILE_TIMEOUT)
+        .build()
+        .map_err(|e| Error::Gh(format!("http client: {e}")))?;
+    // Before anything is changed: a login GitHub refuses must not replace a
+    // connection that works.
+    let profile = crate::oauth::github_profile_for(&http, &token)
+        .await
+        .map_err(|e| Error::Gh(format!("couldn't use the GitHub CLI's login: {e}")))?;
+    {
+        let conn = db.lock();
+        // The keychain is the write that can refuse; it goes first, so a
+        // refusal leaves the connection as it was.
+        crate::secrets::delete(&conn, gh::TOKEN_SETTING)?;
+        gh::cli::choose(&conn, true)?;
+    }
+    gh::client::set_token_from(Some(token), gh::client::TokenSource::Cli);
+    Ok(profile)
+}
+
+/// Drop the GitHub connection — the app returns to local-only mode. A stored
+/// token is deleted; the GitHub CLI's own login is `gh`'s and stays.
+pub fn github_disconnect_impl(db: &DbState) -> Result<()> {
+    {
+        let conn = db.lock();
+        crate::secrets::delete(&conn, gh::TOKEN_SETTING)?;
+        gh::cli::choose(&conn, false)?;
+    }
+    gh::set_token(None);
+    Ok(())
 }
 
 /// The authenticated user's GitHub repos, newest first, for the clone picker.

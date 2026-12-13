@@ -82,28 +82,31 @@ mod repo_info_tests {
 /// GitHub connection probe. Never errors — no token, an invalid token, and a
 /// network failure all report as not-authenticated fields, not failures.
 pub async fn auth_status() -> Result<GhStatus> {
-    let Ok(client) = client::Client::new() else {
-        return Ok(GhStatus {
-            installed: true,
-            authenticated: false,
-            login: None,
-        });
+    let disconnected = GhStatus {
+        installed: true,
+        authenticated: false,
+        login: None,
+        source: None,
     };
-    match client.graphql("query{viewer{login}}", json!({})).await {
-        Ok(data) => {
-            let login = data["viewer"]["login"].as_str().map(str::to_string);
-            Ok(GhStatus {
-                installed: true,
-                authenticated: login.is_some(),
-                login,
-            })
-        }
-        Err(_) => Ok(GhStatus {
+    // The CLI's login is `gh`'s to change: ask it before answering for it.
+    super::cli::sync().await;
+    let Ok(client) = client::Client::new() else {
+        return Ok(disconnected);
+    };
+    // Read with the client, so the source is the one of the token it probes.
+    let source = client::token_source();
+    let Ok(data) = client.graphql("query{viewer{login}}", json!({})).await else {
+        return Ok(disconnected);
+    };
+    Ok(match data["viewer"]["login"].as_str() {
+        Some(login) => GhStatus {
             installed: true,
-            authenticated: false,
-            login: None,
-        }),
-    }
+            authenticated: true,
+            login: Some(login.to_string()),
+            source: source.map(client::TokenSource::as_str),
+        },
+        None => disconnected,
+    })
 }
 
 /// List repos the user can clone (most-recently-updated first): owned,

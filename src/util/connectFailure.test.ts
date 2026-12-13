@@ -24,6 +24,17 @@ describe("connectFailureReason", () => {
     expect(connectFailureReason("error decoding response body")).toBe("bad_response");
   });
 
+  it("tells a GitHub CLI with no login from one GitHub refused", () => {
+    expect(
+      connectFailureReason("github: the GitHub CLI is not signed in — run `gh auth login`"),
+    ).toBe("cli_signed_out");
+    expect(
+      connectFailureReason(
+        "github: couldn't use the GitHub CLI's login: GitHub did not accept the login (401 Unauthorized)",
+      ),
+    ).toBe("cli_rejected");
+  });
+
   it("flags a login that succeeded but could not be kept", () => {
     expect(connectFailureReason("couldn't save your GitHub login: keychain locked")).toBe(
       "token_store",

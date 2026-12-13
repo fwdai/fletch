@@ -25,10 +25,20 @@ export type OnboardingStep = "welcome" | "preflight";
  *  `Onboarding/Preflight/usePreflight.ts`). */
 export type OnboardingCheck = "agents" | "git" | "github";
 
-/** Where a GitHub device-flow sign-in was launched from. Lets us tell an
- *  onboarding sign-in (funnel drop-off) from a later one (a connect gate the
- *  user hit mid-task). */
+/** Where a GitHub connect was launched from. Lets us tell an onboarding
+ *  sign-in (funnel drop-off) from a later one (a connect gate the user hit
+ *  mid-task). */
 export type ConnectSource = "onboarding_github" | "new_project" | "settings" | "connect_gate";
+
+/** How a GitHub connect gets its token: Fletch's own device-flow sign-in, or
+ *  the login the GitHub CLI on this Mac already has. */
+export type ConnectMethod = "device" | "cli";
+
+type ConnectAttempt = {
+  source: ConnectSource;
+  provider: string;
+  method: ConnectMethod;
+};
 
 /** How a project entered the sidebar. */
 export type ProjectAddMethod = "existing" | "clone" | "create";
@@ -89,14 +99,16 @@ interface EventMap {
     agents_detected: number;
   };
 
-  // ── GitHub device flow ───────────────────────────────────────────────────
+  // ── GitHub connect ───────────────────────────────────────────────────────
   // started + one terminal event, so the browser round-trip (the step most
-  // likely to strand someone) has a measurable completion rate. `reason` on a
-  // failure is a category (`connectFailure.ts`), never the error text.
-  github_connect_started: { source: ConnectSource; provider: string };
-  github_connect_succeeded: { source: ConnectSource; provider: string };
-  github_connect_failed: { source: ConnectSource; provider: string; reason: ConnectFailureReason };
-  github_connect_cancelled: { source: ConnectSource; provider: string };
+  // likely to strand someone) has a measurable completion rate. `method` tells
+  // that device flow from the GitHub CLI's login, which has no round-trip.
+  // `reason` on a failure is a category (`connectFailure.ts`), never the
+  // error text.
+  github_connect_started: ConnectAttempt;
+  github_connect_succeeded: ConnectAttempt;
+  github_connect_failed: ConnectAttempt & { reason: ConnectFailureReason };
+  github_connect_cancelled: ConnectAttempt;
 
   // ── portable git bootstrap ───────────────────────────────────────────────
   git_install_started: Record<string, never>;

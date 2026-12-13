@@ -1,17 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
 import type { GhStatus } from "@/api";
 import { useEngine } from "@/api/engine";
+import {
+  GithubConnectButtons,
+  githubConnectedLabel,
+} from "@/components/GithubConnect/ConnectButtons";
 import { Icon } from "@/components/Icon";
 import { Button } from "@/components/ui/Button";
 import { useAppStore } from "@/store";
-import { useGithubConnect } from "@/util/useGithubConnect";
+import { type GithubConnect, useGithubConnect } from "@/util/useGithubConnect";
 import { HostAccountNote } from "./HostAccountNote";
 
-/** GitHub connection control for Settings → Account. Connecting runs the
- *  device flow inline (the same one onboarding uses); disconnecting drops the
- *  stored token and returns the app to local-only mode.
+/** GitHub connection control for Settings → Account. Connecting adopts the
+ *  GitHub CLI's login or runs the device flow inline (the same choice
+ *  onboarding offers), and a live connection can be moved to the other of the
+ *  two; disconnecting drops the connection and returns the app to local-only
+ *  mode.
  *
- *  Both act on THIS Mac — `oauth_device_login` is local by construction — so
+ *  Both act on THIS Mac — connecting is local by construction — so
  *  the status beside them is read locally too, rather than from the store's
  *  `github`, which follows the scope's host. A host is signed in on the
  *  host; [`HostAccountNote`] says so. */
@@ -28,7 +34,8 @@ export function GithubConnection() {
       .then(setGithub)
       .catch(() => setGithub({ installed: true, authenticated: false, login: null }));
   }, [api]);
-  const { connect, cancel, device, error, busy } = useGithubConnect(probe);
+  const connection = useGithubConnect(probe);
+  const { cancel, device, error } = connection;
 
   useEffect(probe, [probe]);
 
@@ -46,6 +53,7 @@ export function GithubConnection() {
   }
 
   const connected = !!github?.authenticated;
+  const viaCli = github?.source === "cli";
 
   return (
     <div className="set-gh">
@@ -53,26 +61,53 @@ export function GithubConnection() {
         <Icon name="github" size={16} />
         <span className="set-gh-status text-base">
           {connected
-            ? `Connected${github?.login ? ` as ${github.login}` : ""}`
+            ? githubConnectedLabel(github)
             : "Not connected. Local projects still work offline."}
         </span>
         {connected ? (
-          <Button variant="outline" onClick={() => void disconnectGithub().then(probe)}>
-            Disconnect
-          </Button>
+          <>
+            <SwitchSource viaCli={viaCli} connection={connection} />
+            <Button
+              variant="outline"
+              disabled={connection.busy}
+              onClick={() => void disconnectGithub().then(probe)}
+            >
+              Disconnect
+            </Button>
+          </>
         ) : (
-          <Button variant="primary" disabled={!!busy} onClick={() => void connect()}>
-            {busy ? "Connecting…" : "Connect GitHub"}
-          </Button>
+          <GithubConnectButtons github={connection} />
         )}
       </div>
       {error && <div className="set-gh-err text-sm">{error}</div>}
       {connected && (
         <div className="set-gh-hint text-sm">
-          Fletch uses this to clone, push, and open pull requests on your behalf.
+          {viaCli
+            ? "Fletch uses your GitHub CLI login to clone, push, and open pull requests on your behalf. Disconnecting leaves the CLI signed in."
+            : "Fletch uses its own GitHub sign-in to clone, push, and open pull requests on your behalf."}
         </div>
       )}
       <HostAccountNote />
     </div>
+  );
+}
+
+/** Move a live connection to the other source: from Fletch's own sign-in to
+ *  the GitHub CLI's login when this Mac has one, or from the CLI's login to a
+ *  sign-in. The connection in use stays until the other one has worked. */
+function SwitchSource({ viaCli, connection }: { viaCli: boolean; connection: GithubConnect }) {
+  const { connect, connectCli, cliLogin, busy } = connection;
+  if (viaCli) {
+    return (
+      <Button variant="outline" disabled={busy} onClick={() => void connect()}>
+        {busy ? "Starting sign-in…" : "Sign in with GitHub instead"}
+      </Button>
+    );
+  }
+  if (!cliLogin) return null;
+  return (
+    <Button variant="outline" disabled={busy} onClick={() => void connectCli()}>
+      {busy ? "Switching…" : "Use my GitHub CLI login instead"}
+    </Button>
   );
 }
