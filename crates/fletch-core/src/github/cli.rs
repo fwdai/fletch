@@ -13,9 +13,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use parking_lot::Mutex;
 use rusqlite::Connection;
 
 use super::client::{self, TokenSource};
@@ -34,7 +34,11 @@ const HOSTNAME: &str = "github.com";
 /// trips on a `gh` that hangs.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-static PREFERRED: AtomicBool = AtomicBool::new(false);
+/// The in-process mirror of [`SOURCE_SETTING`]. A lock rather than an atomic:
+/// [`apply`] holds it from reading the choice to writing the token, so a
+/// connection change — which records its choice first and sets its token
+/// after — is never undone by a sync that read the old choice.
+static PREFERRED: Mutex<bool> = Mutex::new(false);
 
 /// Whether a [`SOURCE_SETTING`] value selects the CLI's login.
 pub fn parse_preferred(setting: Option<&str>) -> bool {
@@ -43,13 +47,13 @@ pub fn parse_preferred(setting: Option<&str>) -> bool {
 
 /// Whether the CLI's login is the chosen source.
 pub fn preferred() -> bool {
-    PREFERRED.load(Ordering::SeqCst)
+    *PREFERRED.lock()
 }
 
 /// Seed the in-process mirror of [`SOURCE_SETTING`] — boot's half of
 /// [`choose`].
 pub fn set_preferred(on: bool) {
-    PREFERRED.store(on, Ordering::SeqCst);
+    *PREFERRED.lock() = on;
 }
 
 /// Record the user's choice of source: the setting boot reads, and its mirror.
@@ -123,9 +127,12 @@ pub async fn sync() {
 }
 
 fn apply(found: Login) {
-    // Read after `gh` answered: a sign-in or disconnect that landed meanwhile
-    // has already decided the token, and must win.
-    if !preferred() || !matches!(client::token_source(), None | Some(TokenSource::Cli)) {
+    // Read after `gh` answered, and held until the token is written: a
+    // sign-in or disconnect that landed meanwhile has already decided the
+    // token, and one that lands now waits and then decides it. Either way it
+    // wins.
+    let chosen = PREFERRED.lock();
+    if !*chosen || !matches!(client::token_source(), None | Some(TokenSource::Cli)) {
         return;
     }
     match found {

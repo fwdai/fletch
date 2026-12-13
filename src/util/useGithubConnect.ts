@@ -52,22 +52,30 @@ export function useGithubConnect(onConnected?: () => void, source: ConnectSource
   const [cliLogin, setCliLogin] = useState<boolean | null>(null);
   const runRef = useRef(0);
   const methodRef = useRef<ConnectMethod>("device");
+  const mounted = useRef(true);
   const onConnectedRef = useRef(onConnected);
   onConnectedRef.current = onConnected;
 
-  useEffect(() => {
-    let live = true;
-    void localTransport
+  const probeCli = useCallback(async () => {
+    const available = await localTransport
       .call<boolean>("gh_cli_login_available")
       // A probe that cannot run offers nothing: the sign-in is still there.
-      .catch(() => false)
-      .then((available) => {
-        if (live) setCliLogin(available);
-      });
-    return () => {
-      live = false;
-    };
+      .catch(() => false);
+    if (mounted.current) setCliLogin(available);
   }, []);
+
+  // On mount, and again whenever the window comes back: `gh auth login` and
+  // `gh auth logout` happen in a terminal, so that is when the answer changes.
+  useEffect(() => {
+    mounted.current = true;
+    void probeCli();
+    const onFocus = () => void probeCli();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [probeCli]);
 
   const run = useCallback(
     async (method: ConnectMethod) => {
@@ -125,11 +133,13 @@ export function useGithubConnect(onConnected?: () => void, source: ConnectSource
         setBusy(false);
         // Categorical only — the raw error can carry a URL or account handle.
         track("github_connect_failed", { ...attempt, reason: connectFailureReason(message) });
+        // The login it was offered on may be gone: stop offering a dead one.
+        if (method === "cli") void probeCli();
       } finally {
         unlisten();
       }
     },
-    [busy, refreshAccount, refreshGithub, source],
+    [busy, probeCli, refreshAccount, refreshGithub, source],
   );
 
   const connect = useCallback(() => run("device"), [run]);

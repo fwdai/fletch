@@ -294,12 +294,17 @@ pub async fn device_login(
         }
     };
 
-    // Persist the GitHub token — it authenticates the API client and git's
-    // https transport from now on. A failed write fails the sign-in: the
-    // store is the Keychain on release macOS, which can refuse writes (e.g.
-    // locked keychain), and proceeding would look signed in until quit, then
-    // silently sign out on next launch. The mirror is only set once storage
-    // succeeded.
+    // 4. Read the profile, before anything is kept: a sign-in that fails here
+    //    must leave the connection as it was, which for someone switching
+    //    from the GitHub CLI's login is one that works.
+    let profile = github_profile_for(&http, &access_token).await?;
+
+    // 5. Persist the GitHub token — it authenticates the API client and git's
+    //    https transport from now on. A failed write fails the sign-in: the
+    //    store is the Keychain on release macOS, which can refuse writes (e.g.
+    //    locked keychain), and proceeding would look signed in until quit,
+    //    then silently sign out on next launch. The mirror is only set once
+    //    storage succeeded.
     if provider == "github" {
         {
             let conn = db.lock();
@@ -309,11 +314,9 @@ pub async fn device_login(
             crate::github::cli::choose(&conn, false)
                 .map_err(|e| format!("couldn't save your GitHub login: {e}"))?;
         }
-        crate::github::set_token(Some(access_token.clone()));
+        crate::github::set_token(Some(access_token));
     }
-
-    // 4. Read the profile.
-    github_profile_for(&http, &access_token).await
+    Ok(profile)
 }
 
 /// The profile of the GitHub user `token` belongs to, its avatar cached as a
