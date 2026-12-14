@@ -96,7 +96,8 @@ impl PmTurn<'_> {
 
 const BODY_MAX: usize = 4096;
 
-pub(super) fn clip_body(body: &str) -> String {
+/// Untrusted text clipped to [`BODY_MAX`] bytes before an agent is shown it.
+pub(crate) fn clip_body(body: &str) -> String {
     if body.len() <= BODY_MAX {
         return body.to_string();
     }
@@ -110,7 +111,9 @@ pub(super) fn clip_body(body: &str) -> String {
     format!("{}… [truncated — {dropped} more chars]", &body[..cut])
 }
 
-pub(super) fn fence_for(body: &str) -> String {
+/// A code fence longer than any backtick run in `body`, so the body cannot
+/// close it early.
+pub(crate) fn fence_for(body: &str) -> String {
     let mut longest = 0usize;
     let mut run = 0usize;
     for c in body.chars() {

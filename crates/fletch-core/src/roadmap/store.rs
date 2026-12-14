@@ -35,6 +35,20 @@ pub fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<RoadmapItem>>
     .optional()
 }
 
+/// The item stamped with `agent_id`: one not yet `done` before one that is,
+/// then the newest.
+pub fn for_agent(conn: &Connection, agent_id: &str) -> rusqlite::Result<Option<RoadmapItem>> {
+    conn.query_row(
+        &format!(
+            "SELECT {COLUMNS} FROM roadmap_items WHERE agent_id = ?1 \
+             ORDER BY status = ?2, created_at DESC, rowid DESC LIMIT 1"
+        ),
+        params![agent_id, ItemStatus::Done.as_str()],
+        RoadmapItem::from_row,
+    )
+    .optional()
+}
+
 pub fn missing(id: &str) -> String {
     format!("roadmap item {id} no longer exists")
 }
