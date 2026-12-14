@@ -72,13 +72,19 @@ pub(crate) fn settlement(
     }
 }
 
-/// The first checkout's bound PR that has a URL — the same rule
-/// `drainer::finalized_pr` applies to a run's.
+/// The PR bound to the agent's checkout of the project's primary repo, when it
+/// has a URL. That repo is the one the board reads an item's PR in
+/// (`drainer::primary_repo_path`, the same first-created rule), so a PR the
+/// agent opened in another of the project's repos is not the item's: its number
+/// would be looked up in the wrong repository.
 fn bound_pr(conn: &Connection, agent_id: &str) -> rusqlite::Result<Option<FinalizedPr>> {
     conn.query_row(
-        "SELECT pr_url, pr_number FROM worktrees
-          WHERE workspace_id = ?1 AND pr_number IS NOT NULL AND TRIM(COALESCE(pr_url, '')) <> ''
-          ORDER BY created_at LIMIT 1",
+        "SELECT t.pr_url, t.pr_number FROM worktrees t
+          WHERE t.workspace_id = ?1 AND t.pr_number IS NOT NULL
+            AND TRIM(COALESCE(t.pr_url, '')) <> ''
+            AND t.repo_id = (SELECT r.id FROM repos r
+                               JOIN workspaces w ON w.project_id = r.project_id
+                              WHERE w.id = ?1 ORDER BY r.created_at LIMIT 1)",
         [agent_id],
         |r| {
             Ok(FinalizedPr {
