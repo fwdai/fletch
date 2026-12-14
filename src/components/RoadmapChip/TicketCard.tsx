@@ -12,7 +12,7 @@ const ACCEPT_SHOWN = 5;
  *
  *  A preview: it closes when the pointer leaves the chip, so it cannot scroll.
  *  A long ticket is clamped (see `.rm-chip-card`) and says what it left out;
- *  the whole of it is on the board, where the chip leads. */
+ *  the whole of it is on the board. */
 export function TicketCard({
   item,
   anchorRef,

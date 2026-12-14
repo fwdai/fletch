@@ -16,6 +16,7 @@ import { useRef, useState } from "react";
 import type { RoadmapItem } from "@/api";
 import { Icon } from "@/components/Icon";
 import { useAppStore } from "@/store";
+import { useGate } from "@/store/capabilities";
 import { TicketCard } from "./TicketCard";
 
 export function RoadmapChip({ item }: { item: RoadmapItem }) {
@@ -26,6 +27,7 @@ export function RoadmapChip({ item }: { item: RoadmapItem }) {
     (s) => s.workspace?.projects.find((p) => p.project_id === item.project_id)?.path ?? null,
   );
   const focusRoadmapItem = useAppStore((s) => s.focusRoadmapItem);
+  const boardOpens = useGate("roadmap") === null;
   const buttonRef = useRef<HTMLButtonElement>(null);
   const spanRef = useRef<HTMLSpanElement>(null);
   const [cardOpen, setCardOpen] = useState(false);
@@ -47,13 +49,15 @@ export function RoadmapChip({ item }: { item: RoadmapItem }) {
       <span className="truncate">{item.title}</span>
     </>
   );
-  // No pinned repo for the project (it was unpinned, or a run outlived it), or
-  // the item shipped: a `done` row leaves the board entirely, so the jump would
+  // Nowhere to go in three cases, and the item is still worth naming in each.
+  // No pinned repo for the project (it was unpinned, or a run outlived it). The
+  // item shipped: a `done` row leaves the board entirely, so the jump would
   // open the roadmap and land on nothing — the common case for a finished run.
-  // The item is still worth naming; there is just nowhere to go. Derived from
-  // the live row, so a sweep that ships the item mid-view turns the button into
-  // that statement rather than leaving a click that does nothing.
-  const linked = repoPath !== null && item.status !== "done";
+  // Or this host's board is closed to the device (`openRoadmap` refuses it), as
+  // on one paired only to observe, which reads the ticket but not the board.
+  // Derived from the live row, so a sweep that ships the item mid-view turns
+  // the button into that statement rather than leaving a click that does nothing.
+  const linked = boardOpens && repoPath !== null && item.status !== "done";
   return (
     <>
       {linked ? (
