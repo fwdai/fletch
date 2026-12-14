@@ -288,6 +288,21 @@
   }
 }
 
+/* ── A finished turn's work, folded ──────────────────────────────────────────
+   The line is a run's line (`.steprun`). Opened, it holds the rows it stands
+   in for at the transcript's own rhythm (the 8px gap of `.chat-inner` and the
+   thread's segments), with no rail: they read as they do unfolded. Open, the
+   last row's own margin is the space under it. */
+.disclosure.turnfold-body > .disclosure-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+.turnfold.is-open {
+  margin-bottom: 0;
+}
+
 /* ── A step: icon, label, what it was about ──────────────────────────────── */
 .tool-row {
   display: flex;

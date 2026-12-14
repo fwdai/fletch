@@ -35,14 +35,22 @@ const edit = (path: string, oldS = "a", newS = "b\nc") =>
   tool("Edit", { file_path: path, old_string: oldS, new_string: newS });
 const bash = (command: string, description?: string) => tool("Bash", { command, description });
 
-/** Rows as a compact shape: item indices and run lengths. */
+/** Rows as a compact shape: item indices, run lengths and a fold's rows. */
 function shape(rows: Row[]): unknown[] {
-  return rows.map((r) => (r.kind === "item" ? r.index : `steps×${r.run.items.length}`));
+  return rows.map((r) => {
+    if (r.kind === "item") return r.index;
+    if (r.kind === "steps") return `steps×${r.run.items.length}`;
+    return { fold: shape(r.fold.rows) };
+  });
 }
 
-/** Every item the rows hold, in order, runs opened. */
+/** Every item the rows hold, in order, runs and folds opened. */
 function flatten(rows: Row[], items: ViewItem[]): ViewItem[] {
-  return rows.flatMap((r) => (r.kind === "item" ? [items[r.index]] : r.run.items));
+  return rows.flatMap((r) => {
+    if (r.kind === "item") return [items[r.index]];
+    if (r.kind === "steps") return r.run.items;
+    return flatten(r.fold.rows, items);
+  });
 }
 
 describe("buildRows", () => {
@@ -160,7 +168,7 @@ describe("buildRows", () => {
       read("/b"),
       think(),
     ];
-    const keys = (rows: Row[]) => rows.flatMap((r) => (r.kind === "item" ? [] : [r.run.key]));
+    const keys = (rows: Row[]) => rows.flatMap((r) => (r.kind === "steps" ? [r.run.key] : []));
     const before = keys(buildRows(items, newRowCache()).rows);
     const after = keys(buildRows([...older, ...items], newRowCache()).rows);
     expect(after.slice(-before.length)).toEqual(before);
@@ -177,6 +185,126 @@ describe("buildRows", () => {
     expect(run(second, 2)).toBe(run(first, 2));
     // The live run grew, so it's a new object.
     expect(run(second, 4)).not.toBe(run(first, 4));
+  });
+});
+
+describe("buildRows folding finished turns", () => {
+  const ask = () => tool("AskUserQuestion", { questions: [] });
+  const sub = () => tool("Agent", { description: "explore", prompt: "go" });
+  const fold = (rows: Row[], at: number) => (rows[at].kind === "fold" ? rows[at].fold : null);
+
+  // Prompt, one line for the work, the closing words: the rows inside are the
+  // ones the turn reads as unfolded, and nothing is lost.
+  it("folds a finished turn's work between its prompt and its closing words", () => {
+    const items = [
+      user("one"),
+      say("looking"),
+      read("/a"),
+      say("now editing"),
+      edit("/a"),
+      say("done"),
+      say("anything else?"),
+    ];
+    const { rows } = buildRows(items, newRowCache(), items.length);
+    expect(shape(rows)).toEqual([0, { fold: [1, "steps×1", 3, "steps×1"] }, 5, 6]);
+    expect(flatten(rows, items)).toEqual(items);
+  });
+
+  it("leaves the turn the agent is on unfolded", () => {
+    const items = [
+      user("one"),
+      say("a"),
+      read("/a"),
+      edit("/a"),
+      say("b"),
+      user("two"),
+      say("c"),
+      read("/b"),
+      say("d"),
+    ];
+    // Live: only the turns before the open one's prompt fold.
+    const live = buildRows(items, newRowCache(), 5).rows;
+    expect(shape(live)).toEqual([0, { fold: [1, "steps×2"] }, 4, 5, 6, "steps×1", 8]);
+    // Ended: the latest folds too.
+    const ended = buildRows(items, newRowCache(), items.length).rows;
+    expect(shape(ended)).toEqual([0, { fold: [1, "steps×2"] }, 4, 5, { fold: [6, "steps×1"] }, 8]);
+    // Off: nothing folds, and the rows are the unfolded model's.
+    expect(shape(buildRows(items, newRowCache(), 0).rows)).toEqual(
+      shape(buildRows(items, newRowCache()).rows),
+    );
+  });
+
+  // What isn't work stays on the page; the work on either side folds apart,
+  // and a stretch that is one run already stays that run.
+  it("keeps questions and sub-agents out, folding the work around them", () => {
+    const items = [
+      user(),
+      read("/a"),
+      say("hm"),
+      read("/b"),
+      ask(),
+      read("/c"),
+      say("x"),
+      bash("npm test"),
+      sub(),
+      read("/d"),
+      say("done"),
+    ];
+    const { rows } = buildRows(items, newRowCache(), items.length);
+    expect(shape(rows)).toEqual([
+      0,
+      { fold: ["steps×1", 2, "steps×1"] },
+      4,
+      { fold: ["steps×1", 6, "steps×1"] },
+      8,
+      "steps×1",
+      10,
+    ]);
+  });
+
+  it("gives a turn with one row of work, or no steps, no extra line", () => {
+    const one = [user(), think(), read("/a"), say("done")];
+    expect(shape(buildRows(one, newRowCache(), one.length).rows)).toEqual([0, "steps×2", 3]);
+    const none = [user(), say("hi")];
+    expect(shape(buildRows(none, newRowCache(), none.length).rows)).toEqual([0, 1]);
+    // Prose alone before a question: nothing done to stand in for.
+    const prose = [user(), say("a"), say("b"), ask(), say("c")];
+    expect(shape(buildRows(prose, newRowCache(), prose.length).rows)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  // Steps after the closing words (a tool call that ended a wake-up loop)
+  // stay on the page with them.
+  it("keeps what follows the last message on the page", () => {
+    const items = [user(), say("a"), read("/a"), say("answer"), tool("ScheduleWakeup", {})];
+    const { rows } = buildRows(items, newRowCache(), items.length);
+    expect(shape(rows)).toEqual([0, { fold: [1, "steps×1"] }, 3, "steps×1"]);
+  });
+
+  it("reuses an unchanged fold while the live turn streams", () => {
+    const cache = newRowCache();
+    const items = [user("one"), say("a"), read("/a"), say("b"), user("two"), read("/b")];
+    const first = buildRows(items, cache, 4).rows;
+    const second = buildRows([...items, read("/c")], cache, 4).rows;
+    // The settled fold keeps its object, so its memoized row skips re-rendering.
+    expect(fold(second, 1)).not.toBeNull();
+    expect(fold(second, 1)).toBe(fold(first, 1));
+    // The turn ends: the fold that was there stays the same object.
+    const ended = [...items, read("/c"), say("c")];
+    expect(fold(buildRows(ended, cache, ended.length).rows, 1)).toBe(fold(first, 1));
+  });
+
+  // Named like a run, by its first tool call: older history prepended above
+  // moves its index but not its key, so an opened fold stays open.
+  it("keeps a fold's key through a prepend", () => {
+    const older = [user("zero"), read("/z"), say("done")];
+    const items = [user("one"), say("a"), read("/a"), say("b")];
+    const key = (xs: ViewItem[]) => {
+      const { rows } = buildRows(xs, newRowCache(), xs.length);
+      return rows.flatMap((r) => (r.kind === "fold" ? [r.fold.key] : []));
+    };
+    const id = (items[2] as { call: { id: string } }).call.id;
+    expect(key(items)).toEqual([`f:tp:${id}`]);
+    expect(key([...older, ...items])).toEqual([`f:tp:${id}`]);
   });
 });
 
