@@ -234,6 +234,26 @@ describe("buildRows folding finished turns", () => {
     );
   });
 
+  // An app action continues the turn, but the reply the user read before
+  // clicking it is still an answer: each message they sent keeps its own.
+  it("keeps the answer to each message the user sent in a turn", () => {
+    const items = [
+      user("one"),
+      say("looking"),
+      read("/a"),
+      edit("/a"),
+      say("done"),
+      user(`${APP_ACTION_PREFIX}commit-pr`),
+      say("committing"),
+      bash("git commit"),
+      bash("git push"),
+      say("opened #1"),
+    ];
+    const { rows } = buildRows(items, newRowCache(), items.length);
+    expect(shape(rows)).toEqual([0, { fold: [1, "steps×2"] }, 4, 5, { fold: [6, "steps×2"] }, 9]);
+    expect(flatten(rows, items)).toEqual(items);
+  });
+
   // What isn't work stays on the page; the work on either side folds apart,
   // and a stretch that is one run already stays that run.
   it("keeps questions and sub-agents out, folding the work around them", () => {

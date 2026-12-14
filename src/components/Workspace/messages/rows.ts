@@ -203,22 +203,38 @@ function closingStart(items: ViewItem[], head: number, end: number): number {
   return i;
 }
 
-/** What the turns ending at or before `before` fold: between each one's
- *  prompt and its closing words, every unbroken stretch of work, as
- *  `[start, end)`. A run of steps never crosses a stretch's edge — both edges
- *  are items `isStep` turns away. */
+/** A turn `[head, end)` cut at every message the user sent in it: its prompt,
+ *  then each app action or follow-up, as `[head, end)` of its own. The agent's
+ *  reply to each is what the user read before sending the next, so each part
+ *  keeps its own closing words. */
+function exchanges(items: ViewItem[], head: number, end: number): TurnSpan[] {
+  const parts: TurnSpan[] = [{ head, end }];
+  for (let i = head + 1; i < end; i += 1) {
+    if (items[i].kind !== "user_message") continue;
+    parts[parts.length - 1].end = i;
+    parts.push({ head: i, end });
+  }
+  return parts;
+}
+
+/** What the turns ending at or before `before` fold: between each message the
+ *  user sent and the closing words that answered it, every unbroken stretch of
+ *  work, as `[start, end)`. A run of steps never crosses a stretch's edge —
+ *  both edges are items `isStep` turns away. */
 function workStretches(items: ViewItem[], before: number): [number, number][] {
   const stretches: [number, number][] = [];
-  for (const { head, end } of turnSpans(items)) {
-    if (end > before) break;
-    const close = closingStart(items, head, end);
-    let start = -1;
-    for (let i = head + 1; i <= close; i += 1) {
-      const work = i < close && isWork(items[i]);
-      if (work && start < 0) start = i;
-      if (!work && start >= 0) {
-        stretches.push([start, i]);
-        start = -1;
+  for (const turn of turnSpans(items)) {
+    if (turn.end > before) break;
+    for (const { head, end } of exchanges(items, turn.head, turn.end)) {
+      const close = closingStart(items, head, end);
+      let start = -1;
+      for (let i = head + 1; i <= close; i += 1) {
+        const work = i < close && isWork(items[i]);
+        if (work && start < 0) start = i;
+        if (!work && start >= 0) {
+          stretches.push([start, i]);
+          start = -1;
+        }
       }
     }
   }
