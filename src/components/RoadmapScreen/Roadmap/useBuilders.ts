@@ -1,6 +1,6 @@
 // useBuilders.ts — what the agents building the board's items are doing, read
 // from the signals every other surface reads: `isAgentBusy`, the sidebar's
-// pending question, and the checkouts' bound PRs. So the board can never
+// pending question, and the primary checkout's bound PR. So the board can never
 // disagree with the sidebar about an agent.
 
 import { useMemo } from "react";
@@ -11,10 +11,12 @@ import { type AppState, useAppStore } from "@/store";
 import { type Builder, type BuilderState, buildingAgent } from "./builders";
 
 /** A live agent's state, or null when the store holds no live record of it. */
-function builderState(s: AppState, agentId: string): BuilderState | null {
+export function builderState(s: AppState, agentId: string): BuilderState | null {
   const agent = agentRecord(s, agentId);
   if (!agent || agent.archive) return null;
-  if (agent.repos.some((r) => r.pr_number != null)) return "pr";
+  // The item's PR is the primary checkout's, as the engine binds it: one in
+  // another of the project's repos leaves the build unsettled.
+  if (agent.repos[0]?.pr_number != null) return "pr";
   // The sidebar's `awaiting`: a pending question leaves the status `running`.
   const asking = Object.keys(s.pendingToolUse[agentId] ?? {}).length > 0;
   return isAgentBusy(s, agentId, agent.status) && !asking ? "working" : "waiting";
