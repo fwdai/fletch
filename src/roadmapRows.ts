@@ -169,7 +169,9 @@ type Failed = { id: string; failure: string };
 /** The item each agent is working, by agent id: the row stamped with it in
  *  `agent_id` — a queue-built item (`active`, then `in_review` and `done`) or a
  *  manual hand-off (`proposed | open`). An agent named on several rows is
- *  working the one not yet `done`, and among equals the newest. */
+ *  working the one not yet `done`, and among equals the one stamped last (a
+ *  stamp is a write, so `updated_at`): the engine's `roadmap::store::for_agent`
+ *  rule, so the chip and the reviewer name the same item. */
 export function itemsByAgent(rows: readonly RoadmapItem[]): ReadonlyMap<string, RoadmapItem> {
   const byAgent = new Map<string, RoadmapItem>();
   for (const row of rows) {
@@ -184,7 +186,7 @@ function outranks(a: RoadmapItem, b: RoadmapItem): boolean {
   const aDone = a.status === "done";
   const bDone = b.status === "done";
   if (aDone !== bDone) return bDone;
-  return a.created_at > b.created_at;
+  return a.updated_at > b.updated_at;
 }
 
 /** [`itemsByAgent`] over the boards of `projectIds`, live — for a surface that

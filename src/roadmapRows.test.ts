@@ -62,24 +62,24 @@ describe("itemsByAgent", () => {
 
   it("prefers the item not yet done over a done one, newer or not", () => {
     const rows = [
-      item({ id: "1", status: "open", agent_id: "fuji", created_at: 10 }),
-      item({ id: "2", status: "done", agent_id: "fuji", created_at: 20 }),
+      item({ id: "1", status: "open", agent_id: "fuji", updated_at: 10 }),
+      item({ id: "2", status: "done", agent_id: "fuji", updated_at: 20 }),
     ];
     expect(codeOf(rows, "fuji")).toBe("FLT-1");
     expect(codeOf([...rows].reverse(), "fuji")).toBe("FLT-1");
   });
 
-  it("among equals, prefers the newest", () => {
+  it("among equals, prefers the one stamped last", () => {
     const done = [
-      item({ id: "1", status: "done", agent_id: "fuji", created_at: 10 }),
-      item({ id: "2", status: "done", agent_id: "fuji", created_at: 30 }),
-      item({ id: "3", status: "done", agent_id: "fuji", created_at: 20 }),
+      item({ id: "1", status: "done", agent_id: "fuji", updated_at: 10 }),
+      item({ id: "2", status: "done", agent_id: "fuji", updated_at: 30 }),
+      item({ id: "3", status: "done", agent_id: "fuji", updated_at: 20 }),
     ];
     expect(codeOf(done, "fuji")).toBe("FLT-2");
 
     const live = [
-      item({ id: "1", status: "open", agent_id: "fuji", created_at: 30 }),
-      item({ id: "2", status: "active", agent_id: "fuji", created_at: 10 }),
+      item({ id: "1", status: "open", agent_id: "fuji", updated_at: 30 }),
+      item({ id: "2", status: "active", agent_id: "fuji", updated_at: 10 }),
     ];
     expect(codeOf(live, "fuji")).toBe("FLT-1");
   });
