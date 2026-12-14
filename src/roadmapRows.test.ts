@@ -3,7 +3,10 @@
 
 import { describe, expect, it } from "vitest";
 import type { RoadmapItem } from "@/api";
-import { itemsByAgent } from "./roadmapRows";
+import { V2_DEFAULT_OPS } from "@/remote/types";
+import type { EnvironmentEntry } from "@/store/environments";
+import { gateReason } from "@/store/gates";
+import { itemsByAgent, readsBoards } from "./roadmapRows";
 
 function item(over: Partial<RoadmapItem> & { id: string }): RoadmapItem {
   return {
@@ -82,5 +85,27 @@ describe("itemsByAgent", () => {
       item({ id: "2", status: "active", agent_id: "fuji", updated_at: 10 }),
     ];
     expect(codeOf(live, "fuji")).toBe("FLT-1");
+  });
+});
+
+describe("readsBoards", () => {
+  const host = (ops: string[]): EnvironmentEntry => ({
+    id: "host-key-1",
+    name: "Cloud box",
+    kind: "remote",
+    connection: "connected",
+    protocol: { version: 2, ops, events: [], features: [] },
+  });
+
+  it("holds for a device paired to observe, which the board's gate refuses", () => {
+    const observer = host([...V2_DEFAULT_OPS, "roadmap_list_items"]);
+    expect(gateReason(observer, "roadmap")).not.toBeNull();
+    expect(readsBoards(observer)).toBe(true);
+  });
+
+  it("fails for a host from before the roadmap", () => {
+    expect(readsBoards(host(V2_DEFAULT_OPS.filter((op) => !op.startsWith("roadmap_"))))).toBe(
+      false,
+    );
   });
 });

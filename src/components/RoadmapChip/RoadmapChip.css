@@ -49,3 +49,23 @@ button.rm-chip:hover {
 .rm-chip-card > :last-child {
   margin-bottom: 0;
 }
+/* The card cannot scroll — it closes when the pointer leaves the chip — so a
+ * long ticket is clamped to a height that fits any window, each part ending in
+ * an ellipsis rather than running off screen. */
+.rm-chip-card-h,
+.rm-chip-card .rm-why,
+.rm-chip-card .rm-accept li {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.rm-chip-card-h,
+.rm-chip-card .rm-accept li {
+  -webkit-line-clamp: 2;
+}
+.rm-chip-card .rm-why {
+  -webkit-line-clamp: 5;
+}
+.rm-chip-card-more {
+  color: var(--fg-3);
+}

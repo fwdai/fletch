@@ -22,8 +22,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RoadmapItem } from "@/api";
 import { useEngine } from "@/api/engine";
+import { hostSupports } from "@/remote/types";
 import { applyRowEvent, createRowSync } from "@/rowSync";
-import { useGate } from "@/store/capabilities";
+import { useHostEntry } from "@/store/capabilities";
+import type { EnvironmentEntry } from "@/store/environments";
 
 /** How one project's board is doing.
  *
@@ -189,14 +191,21 @@ function outranks(a: RoadmapItem, b: RoadmapItem): boolean {
   return a.updated_at > b.updated_at;
 }
 
+/** Whether `host` answers a board read. Narrower than the `roadmap` gate, which
+ *  is the board's and needs the host to take writes too: a device paired only
+ *  to observe may still read what its agents are building. */
+export function readsBoards(host: EnvironmentEntry): boolean {
+  return host.kind === "local" || hostSupports(host.protocol, "roadmap_list_items");
+}
+
 /** [`itemsByAgent`] over the boards of `projectIds`, live — for a surface that
  *  holds agents and names the ticket each is working: the workspace header, a
  *  sidebar project group. Ids may repeat and come in any order (they are
- *  usually the agents' own), and the subscription keys on the set. A host
- *  without the roadmap has no items to name, so it is never asked. */
+ *  usually the agents' own), and the subscription keys on the set. A host that
+ *  cannot be read ([`readsBoards`]) is never asked. */
 export function useItemsByAgent(projectIds: readonly string[]): ReadonlyMap<string, RoadmapItem> {
-  const gated = useGate("roadmap") !== null;
-  const { rows } = useRoadmapRows(gated ? [] : [...new Set(projectIds)].sort());
+  const readable = readsBoards(useHostEntry());
+  const { rows } = useRoadmapRows(readable ? [...new Set(projectIds)].sort() : []);
   return useMemo(() => itemsByAgent(rows), [rows]);
 }
 

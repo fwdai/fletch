@@ -94,6 +94,17 @@ describe("WorkspaceHeader", () => {
     expect(useAppStore.getState().roadmapFocusCode).toBe("FLT-7");
   });
 
+  it("previews a long ticket's first criteria and counts the rest", async () => {
+    board.items = [ticket({ accept: ["a", "b", "c", "d", "e", "f", "g"] })];
+    render(<WorkspaceHeader agent={agent("fuji", "Wire the header")} />);
+
+    const chip = (await screen.findByText("Show the ticket in the workspace")).closest(".rm-chip");
+    fireEvent.mouseEnter(chip as Element);
+    const card = document.querySelector(".rm-chip-card");
+    expect(card?.querySelectorAll(".rm-accept li")).toHaveLength(5);
+    expect(card?.querySelector(".rm-chip-card-more")?.textContent).toBe("+2 more on the board");
+  });
+
   it("still names a shipped item, with nowhere on the board to go", async () => {
     board.items = [ticket({ status: "done" })];
     render(<WorkspaceHeader agent={agent("fuji", "Wire the header")} />);
