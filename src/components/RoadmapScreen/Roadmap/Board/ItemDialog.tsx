@@ -112,13 +112,12 @@ export function ItemDialog({ item, horizon, workflows, codes, onClose, onSave, o
 
   // "Project default" names the definition when there is one, so the choice is
   // legible rather than a promise the user has to go and verify. When there
-  // isn't one, the option says so — queueing still works, it just won't move
-  // until a workflow exists, and the card will say that too.
+  // isn't one, the option says what happens instead: an agent builds the item.
   const workflowOptions: SelectOption<string>[] = [
     {
       value: PROJECT_DEFAULT,
       label: "Project default",
-      hint: workflows.defaultName ?? (workflows.ready ? "none set yet" : undefined),
+      hint: workflows.defaultName ?? (workflows.ready ? "none — an agent builds it" : undefined),
     },
     ...workflows.definitions.map((d) => ({
       value: d.id,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RoadmapItem, RoadmapItemEvent, RoadmapProjectHold } from "@/api";
+import type { Builder } from "../builders";
 import { buildNeedsYou, latestByItem, mergeLatest, upsertLatest } from "./select";
 
 // ── fixtures ──────────────────────────────────────────────────────────────────
@@ -107,11 +108,11 @@ describe("buildNeedsYou — blocked items", () => {
 
   it("cards every standing wedge, not just the dependency cycle", () => {
     // `blocked` is written for anything that will not resolve without a person:
-    // a cycle, a queued item with no workflow, an invalid spec, a project with no
-    // repo. They differ only in the detail, and each is a decision on this strip.
+    // a cycle, a rejected dependency, an invalid spec, a project with no repo.
+    // They differ only in the detail, and each is a decision on this strip.
     for (const detail of [
       "Stuck in a dependency loop: MCA-101 → MCA-104 → MCA-101",
-      "No workflow to run it under. Pick one on this item, or set the project's default workflow.",
+      "Waiting on MCA-7, which was rejected — remove or replace that dependency.",
       "Its workflow is missing or no longer valid — pick another.",
       "This project has no repo to run in.",
     ]) {
@@ -217,6 +218,79 @@ describe("buildNeedsYou — holds", () => {
       input({ items: [held("a", "why", { held_at: null, updated_at: 7 })] }),
     );
     expect(cards[0].activityAt).toBe(7);
+  });
+});
+
+// ── an agent building an item that stopped ────────────────────────────────────
+
+describe("buildNeedsYou — building agents", () => {
+  /** An item the queue is building with agent `w1`. */
+  const building = (over: Partial<RoadmapItem> = {}) =>
+    item({ id: "a", status: "active", agent_id: "w1", updated_at: 9, ...over });
+  const builders = (state: Builder["state"]) => new Map<string, Builder>([["w1", { state }]]);
+
+  it("cards an agent that stopped short of a pull request, opening its chat", () => {
+    const cards = buildNeedsYou(input({ items: [building()], builders: builders("waiting") }));
+    expect(cards).toEqual([
+      {
+        id: "waiting:a",
+        reason: "item-waiting",
+        bucket: 2,
+        activityAt: 9,
+        itemId: "a",
+        code: "MCA-a",
+        title: "Item a",
+        agentId: "w1",
+      },
+    ]);
+  });
+
+  it("says nothing while the agent works, or once its PR is bound", () => {
+    for (const state of ["working", "pr"] as const) {
+      expect(
+        buildNeedsYou(input({ items: [building()], builders: builders(state) })),
+        state,
+      ).toEqual([]);
+    }
+  });
+
+  it("says nothing about an agent the store holds no record of", () => {
+    // The drainer settles the item a tick later; a card now would open nothing.
+    expect(buildNeedsYou(input({ items: [building()], builders: new Map() }))).toEqual([]);
+    expect(buildNeedsYou(input({ items: [building()] }))).toEqual([]);
+  });
+
+  it("leaves a manual hand-off and a run alone", () => {
+    // The hand-off stamps the agent before the queue has the item; a run owns
+    // its own agents. Neither is the queue's agent build.
+    for (const row of [
+      building({ status: "open" }),
+      building({ status: "in_review" }),
+      building({ run_id: "r" }),
+    ]) {
+      expect(buildNeedsYou(input({ items: [row], builders: builders("waiting") }))).toEqual([]);
+    }
+  });
+
+  it("lets a hold's card stand alone — one decision per item", () => {
+    const cards = buildNeedsYou(
+      input({
+        items: [building({ hold_reason: "wrong scope", held_at: 5 })],
+        builders: builders("waiting"),
+      }),
+    );
+    expect(cards.map((c) => c.reason)).toEqual(["item-held"]);
+  });
+
+  it("sits below the holds and above the wedges", () => {
+    const cards = buildNeedsYou(
+      input({
+        items: [building(), item({ id: "e", status: "queued" }), held("f", "wrong scope")],
+        latestEvents: [event({ id: "ev", item_id: "e" })],
+        builders: builders("waiting"),
+      }),
+    );
+    expect(cards.map((c) => c.reason)).toEqual(["item-held", "item-waiting", "item-blocked"]);
   });
 });
 

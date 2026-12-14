@@ -1352,17 +1352,14 @@
 .rm-dep {
   color: var(--info);
 }
-/* What the queue would run this item under. Muted — it's a fact about the row,
-   not an action — until there is no answer, which is a problem worth seeing. */
+/* What the queue would build this item with: its workflow, or an agent. Muted —
+   it's a fact about the row, not an action. */
 .rm-wf {
   max-width: 190px;
   color: var(--fg-3);
 }
 .rm-wf > .truncate {
   min-width: 0;
-}
-.rm-wf.none {
-  color: var(--warn);
 }
 /* "Can't watch this PR": an in-review item whose row has a PR link but no
    number, so the merge sweep skips it (merge_sweep.rs `pollable`). Warn-toned
