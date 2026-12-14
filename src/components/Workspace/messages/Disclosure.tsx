@@ -34,6 +34,15 @@ export function useRevealed(items: ViewItem[]): boolean {
   return items.some((it) => searchText(it).includes(query));
 }
 
+/** Whether the find query, of any length, matches something the agent said in
+ *  `items`. Prose is on the page wherever it isn't folded, where the find bar
+ *  reaches it with one letter; a fold holding it opens for one too. */
+export function useRevealedProse(items: ViewItem[]): boolean {
+  const query = useContext(RevealQuery);
+  if (!query) return false;
+  return items.some((it) => it.kind === "agent_message" && searchText(it).includes(query));
+}
+
 /** Like `useRevealed`, for one row's own text. */
 export function useRevealedText(text: string | undefined): boolean {
   const query = useContext(RevealQuery);

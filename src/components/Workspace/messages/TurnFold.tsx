@@ -8,7 +8,14 @@
 import { memo, useContext, useMemo } from "react";
 import { Loader } from "@/components/ui/Loader";
 import { plural } from "@/util/format";
-import { DeepOpen, DisclosureBody, useDisclosure, useFocusInside, useRevealed } from "./Disclosure";
+import {
+  DeepOpen,
+  DisclosureBody,
+  useDisclosure,
+  useFocusInside,
+  useRevealed,
+  useRevealedProse,
+} from "./Disclosure";
 import { RowEnv, useTranscriptHost } from "./host";
 import { RowView, rowViewKey } from "./RowView";
 import type { TurnFold as Fold, Row } from "./rows";
@@ -23,7 +30,9 @@ export const TurnFold = memo(function TurnFold({
   agentId?: string;
 }) {
   const { open, deep, instant, reveal, toggle } = useDisclosure();
-  const revealed = useRevealed(fold.items);
+  // A short query opens the fold for its prose alone; the runs inside stay shut.
+  const anyRevealed = useRevealed(fold.items);
+  const revealed = useRevealedProse(fold.items) || anyRevealed;
   useFocusInside(agentId, fold.items, reveal);
   const shown = open || revealed;
 
