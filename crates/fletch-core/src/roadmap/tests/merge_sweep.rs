@@ -76,6 +76,9 @@ fn a_pr_closed_without_merging_puts_its_item_back_on_the_board() {
     let patch = patch_for(&Verdict::Abandoned).expect("a close is a write");
     assert_eq!(patch.status, Some(ItemStatus::Open));
     assert_eq!(patch.run_id, Some(None));
+    // The agent that built it comes off too: a stamped `open` row reads as a
+    // manual hand-off, which the queue skips.
+    assert_eq!(patch.agent_id, Some(None));
     assert_eq!(patch.pr_url, None);
     assert_eq!(patch.pr_number, None);
 }

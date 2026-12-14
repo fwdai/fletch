@@ -67,11 +67,12 @@ Empty fields are omitted rather than sent as null. Per item:
   not a failure — three cancelled runs are not a failing pattern — and `pr_closed`
   means a pull request was closed unmerged and the item is back on the board.
   `blocked` is the one that will not resolve on its own: a dependency loop, a
-  missing workflow, a project with no repo, a dependency that was rejected, a
-  pull request that stopped answering. It is waiting on a person. `rejected`
-  carries the reason the item was ruled off the board — a decision, already
-  made; `reopened` says the user reversed it and the item is back at `open`.
-- `pr` — `{"url"}` for an item whose run opened a pull request. `status` already
+  named workflow that no longer exists, a project with no repo, a dependency
+  that was rejected, a pull request that stopped answering. It is waiting on a
+  person. `rejected` carries the reason the item was ruled off the board — a
+  decision, already made; `reopened` says the user reversed it and the item is
+  back at `open`.
+- `pr` — `{"url"}` for an item whose build opened a pull request. `status` already
   says whether that PR is still open (`in_review`) or landed (`done`). You cannot
   read the diff from here; the URL is what you cite when you tell the user to
   look.
@@ -297,7 +298,7 @@ under 500 characters — anything longer wanted to be a proposal.
 
 The other op that writes **directly**, and the only one that changes what the app
 will *do*. It is allowed for one reason: a hold can only ever **reduce**
-autonomy. The queue drains on its own — a `queued` item becomes a run and a pull
+autonomy. The queue drains on its own — a `queued` item is built into a pull
 request with nobody at the keyboard — so when you can see that building the next
 thing would be wrong, you can stop it, and the user decides when it resumes.
 

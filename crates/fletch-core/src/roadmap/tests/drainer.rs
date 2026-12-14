@@ -653,6 +653,9 @@ fn each_settlement_names_its_patch() {
     let released = settlement_patch(&Settlement::Released(RUN_CANCELED), None);
     assert_eq!(released.status, Some(ItemStatus::Open));
     assert_eq!(released.run_id, Some(None));
+    // Nobody is on a row back on the board: an agent build's stamp goes too, or
+    // the row would read as a manual hand-off the queue then skips.
+    assert_eq!(released.agent_id, Some(None));
 
     let running = settlement_patch(&Settlement::Running, None);
     assert_eq!(running.status, None);
@@ -683,7 +686,7 @@ fn a_claim_records_one_dispatched_event_naming_the_workflow() {
     let conn = test_conn();
     let it = db_item(&conn, ItemStatus::Queued);
 
-    let (claimed, event) = claim_item(&conn, &it.id, "wf-1", Some("Build & review"))
+    let (claimed, event) = claim_item(&conn, &it.id, Some("wf-1"), Some("Build & review"))
         .unwrap()
         .expect("claims");
     assert_eq!(claimed.status, ItemStatus::Active);
@@ -693,9 +696,11 @@ fn a_claim_records_one_dispatched_event_naming_the_workflow() {
     assert_eq!(event.detail.as_deref(), Some("Build & review"));
     assert_eq!(events::list_for_item(&conn, &it.id).unwrap(), vec![event]);
 
-    assert!(claim_item(&conn, &it.id, "wf-1", Some("Build & review"))
-        .unwrap()
-        .is_none());
+    assert!(
+        claim_item(&conn, &it.id, Some("wf-1"), Some("Build & review"))
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(events::list_for_item(&conn, &it.id).unwrap().len(), 1);
 }
 
@@ -703,7 +708,7 @@ fn a_claim_records_one_dispatched_event_naming_the_workflow() {
 fn a_claim_falls_back_to_the_definition_id_when_the_name_is_gone() {
     let conn = test_conn();
     let it = db_item(&conn, ItemStatus::Queued);
-    let (_, event) = claim_item(&conn, &it.id, "wf-orphan", None)
+    let (_, event) = claim_item(&conn, &it.id, Some("wf-orphan"), None)
         .unwrap()
         .expect("claims");
     assert_eq!(event.detail.as_deref(), Some("wf-orphan"));
@@ -933,8 +938,8 @@ fn every_standing_blockage_is_durable_not_just_the_dependency_loop() {
     let Claim::Note { text, recorded, .. } = plan_and_claim(&conn, "p1", 1) else {
         panic!("expected a note about the wedged item");
     };
-    assert!(text.contains("No workflow"), "{text}");
-    let event = recorded.expect("a blockage that never resolves is durable");
+    assert!(text.contains("no repo"), "{text}");
+    let event = recorded.expect("a project with no repo is not going to grow one by itself");
     assert_eq!(event.kind, EventKind::Blocked);
     assert_eq!(event.actor, EventActor::Drainer);
     assert_eq!(
@@ -953,28 +958,26 @@ fn every_standing_blockage_is_durable_not_just_the_dependency_loop() {
     assert_eq!(events::list_for_item(&conn, &it.id).unwrap().len(), 1);
 
     conn.execute(
-        "INSERT INTO wf_definition (id, name, spec_json, created_at, updated_at)
-         VALUES ('wf-1', 'Build', ?1, 0, 0)",
-        rusqlite::params![minimal_spec()],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO project_settings (project_id, key, value) VALUES ('p1', ?1, 'wf-1')",
+        "INSERT INTO project_settings (project_id, key, value) VALUES ('p1', ?1, 'wf-gone')",
         rusqlite::params![DEFAULT_WORKFLOW_KEY],
     )
     .unwrap();
 
     let Claim::Note { text, recorded, .. } = plan_and_claim(&conn, "p1", 1) else {
-        panic!("expected a note about the missing repo");
+        panic!("expected a note about the dangling default");
     };
-    assert!(text.contains("no repo"), "{text}");
-    let event = recorded.expect("a project with no repo is not going to grow one by itself");
+    assert!(text.contains("missing or no longer valid"), "{text}");
+    let event = recorded.expect("a named workflow that is gone does not come back by itself");
     assert_eq!(event.detail.as_deref(), Some(text.as_str()));
 
     let trail = events::list_for_item(&conn, &it.id).unwrap();
     assert_eq!(trail.len(), 2);
-    assert!(trail[0].detail.as_deref().unwrap().contains("no repo"));
-    assert!(trail[1].detail.as_deref().unwrap().contains("No workflow"));
+    assert!(trail[0]
+        .detail
+        .as_deref()
+        .unwrap()
+        .contains("missing or no longer valid"));
+    assert!(trail[1].detail.as_deref().unwrap().contains("no repo"));
 }
 
 /// refuse it, so the queue can never get past it on its own.
@@ -1076,7 +1079,7 @@ fn the_whole_decision_keeps_a_held_done_items_dependants_waiting() {
         panic!("expected the dependant to be picked");
     };
     assert!(
-        text.contains("No workflow"),
+        text.contains("no repo"),
         "a done dependency lets it through: {text}"
     );
 
@@ -1163,7 +1166,7 @@ fn a_sweep_that_ships_a_held_item_leaves_its_dependants_waiting() {
         panic!("expected the dependant to be picked");
     };
     assert_eq!(item.id, dependant.id);
-    assert!(text.contains("No workflow"), "{text}");
+    assert!(text.contains("no repo"), "{text}");
 }
 
 #[test]
@@ -1258,4 +1261,229 @@ fn a_captured_row_is_never_dispatched() {
         panic!("expected the queued row to be picked");
     };
     assert_eq!(item.id, queued.id, "the captured row is skipped");
+}
+
+fn add_repo(conn: &Connection) {
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO projects (id, name, created_at) VALUES ('p1', 'fletch', 0);
+         INSERT INTO repos (id, project_id, path, created_at) VALUES ('r1', 'p1', '/repo', 0);",
+    )
+    .unwrap();
+}
+
+fn add_workflow_default(conn: &Connection) {
+    conn.execute(
+        "INSERT INTO wf_definition (id, name, spec_json, created_at, updated_at)
+         VALUES ('wf-1', 'Build', ?1, 0, 0)",
+        rusqlite::params![minimal_spec()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO project_settings (project_id, key, value) VALUES ('p1', ?1, 'wf-1')",
+        rusqlite::params![DEFAULT_WORKFLOW_KEY],
+    )
+    .unwrap();
+}
+
+/// The live ordinary agent `id`, with one checkout in the project's repo.
+fn add_agent(conn: &Connection, id: &str) {
+    conn.execute(
+        "INSERT INTO workspaces (id, project_id, name, created_at) VALUES (?1, 'p1', ?1, 0)",
+        [id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO worktrees (id, workspace_id, repo_id, subdir, created_at)
+         VALUES (?1, ?1, 'r1', 'repo', 0)",
+        [id],
+    )
+    .unwrap();
+}
+
+fn stamp_agent(conn: &Connection, item: &RoadmapItem, agent_id: &str) {
+    store::update(
+        conn,
+        &item.id,
+        &ItemPatch {
+            agent_id: Some(Some(agent_id.into())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+fn claimed(conn: &Connection, cap: usize) -> (Plan, ItemEvent) {
+    match plan_and_claim(conn, "p1", cap) {
+        Claim::Claimed(plan, event) => (*plan, event),
+        Claim::Note { text, .. } => panic!("expected a claim, got a note: {text}"),
+        Claim::Nothing => panic!("expected a claim, got nothing"),
+    }
+}
+
+#[test]
+fn no_workflow_anywhere_is_built_by_an_agent() {
+    let conn = test_conn();
+    add_repo(&conn);
+    let it = db_item(&conn, ItemStatus::Queued);
+
+    let (plan, event) = claimed(&conn, 1);
+    assert!(matches!(plan.build, Build::Agent));
+    assert_eq!(plan.item.id, it.id);
+    assert_eq!(plan.item.status, ItemStatus::Active);
+    assert_eq!(
+        plan.item.workflow_def_id, None,
+        "no workflow is pinned on it"
+    );
+    assert_eq!(plan.repo_path, "/repo");
+    assert!(plan
+        .brief
+        .starts_with(&format!("{}: {}", it.code, it.title)));
+    assert!(
+        plan.brief.contains("`open_pr`"),
+        "nothing else opens the PR for an agent: {}",
+        plan.brief
+    );
+    assert_eq!(event.kind, EventKind::Dispatched);
+    assert_eq!(event.detail.as_deref(), Some(agent_build::BUILT_BY_AGENT));
+    assert_eq!(
+        events::list_for_item(&conn, &it.id).unwrap(),
+        vec![event],
+        "no `blocked` line: a missing workflow no longer wedges"
+    );
+}
+
+#[test]
+fn a_named_workflow_still_builds_under_its_run() {
+    let conn = test_conn();
+    add_repo(&conn);
+    add_workflow_default(&conn);
+    db_item(&conn, ItemStatus::Queued);
+
+    let (plan, event) = claimed(&conn, 1);
+    match &plan.build {
+        Build::Workflow { definition_id, .. } => assert_eq!(definition_id, "wf-1"),
+        Build::Agent => panic!("the project default names a workflow"),
+    }
+    assert_eq!(plan.item.workflow_def_id.as_deref(), Some("wf-1"));
+    assert!(
+        !plan.brief.contains("`open_pr`"),
+        "the workflow finalizes its own PR"
+    );
+    assert_eq!(event.detail.as_deref(), Some("Build"));
+}
+
+#[test]
+fn an_agent_build_counts_against_the_cap() {
+    let conn = test_conn();
+    add_repo(&conn);
+    let building = db_item(&conn, ItemStatus::Active);
+    stamp_agent(&conn, &building, "w1");
+    let next = db_item(&conn, ItemStatus::Queued);
+
+    assert_eq!(agent_build::live_count(&conn, "p1"), 1);
+    assert_eq!(
+        reached(&conn, "p1"),
+        "nothing",
+        "one slot, and an agent holds it"
+    );
+    assert_eq!(
+        store::get(&conn, &next.id).unwrap().unwrap().status,
+        ItemStatus::Queued
+    );
+
+    let (plan, _) = claimed(&conn, 2);
+    assert_eq!(plan.item.id, next.id, "a second slot frees the queue");
+}
+
+#[test]
+fn a_held_item_is_not_claimed_for_an_agent_build() {
+    let conn = test_conn();
+    add_repo(&conn);
+    let it = db_item(&conn, ItemStatus::Queued);
+    brakes::hold_item(&conn, &it.id, "confirm the scope first", EventActor::Pm).unwrap();
+
+    assert_eq!(reached(&conn, "p1"), "nothing");
+    assert_eq!(
+        store::get(&conn, &it.id).unwrap().unwrap().status,
+        ItemStatus::Queued
+    );
+
+    brakes::release_item(&conn, &it.id).unwrap();
+    assert_eq!(reached(&conn, "p1"), "claimed");
+}
+
+#[test]
+fn an_agent_build_settles_off_its_agent() {
+    let conn = test_conn();
+    add_repo(&conn);
+    add_agent(&conn, "w1");
+    let it = db_item(&conn, ItemStatus::Active);
+    stamp_agent(&conn, &it, "w1");
+    let db: Db = Arc::new(Mutex::new(conn));
+
+    assert!(
+        collect_settlements(&db, "p1").unwrap().is_empty(),
+        "a live agent with no PR is still building"
+    );
+
+    db.lock()
+        .execute(
+            "UPDATE worktrees SET pr_number = 42, pr_url = 'https://github.com/o/r/pull/42'
+              WHERE workspace_id = 'w1'",
+            [],
+        )
+        .unwrap();
+    let settled = collect_settlements(&db, "p1").unwrap();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].item.id, it.id);
+    assert_eq!(settled[0].outcome, Settlement::InReview);
+    assert_eq!(settled[0].pr, Some(pr(Some(42))));
+    assert_eq!(settled[0].adopted_run_id, None);
+
+    db.lock()
+        .execute(
+            "UPDATE worktrees SET pr_number = NULL, pr_url = NULL WHERE workspace_id = 'w1'",
+            [],
+        )
+        .unwrap();
+    db.lock()
+        .execute("UPDATE workspaces SET archived_at = 1 WHERE id = 'w1'", [])
+        .unwrap();
+    let settled = collect_settlements(&db, "p1").unwrap();
+    assert_eq!(
+        settled[0].outcome,
+        Settlement::Released(agent_build::AGENT_ARCHIVED)
+    );
+
+    db.lock()
+        .execute("DELETE FROM workspaces WHERE id = 'w1'", [])
+        .unwrap();
+    let settled = collect_settlements(&db, "p1").unwrap();
+    assert_eq!(
+        settled[0].outcome,
+        Settlement::Released(agent_build::AGENT_DELETED)
+    );
+}
+
+#[test]
+fn an_agent_build_ends_name_their_own_facts() {
+    assert_eq!(
+        release_kind(agent_build::AGENT_ARCHIVED),
+        EventKind::RunCanceled
+    );
+    assert_eq!(
+        release_kind(agent_build::AGENT_DELETED),
+        EventKind::RunDeleted
+    );
+    assert_eq!(
+        release_kind(agent_build::AGENT_UNSTARTABLE),
+        EventKind::RunFailed
+    );
+    assert_eq!(
+        review::outcome_for(&Settlement::Released(agent_build::AGENT_ARCHIVED), None),
+        Some(review::Outcome::Failed(
+            agent_build::AGENT_ARCHIVED.to_string()
+        )),
+        "the PM hears about it like any other ending"
+    );
 }
