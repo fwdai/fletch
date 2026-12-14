@@ -437,7 +437,7 @@ fn a_conditional_update_applies_only_while_the_status_still_holds() {
 }
 
 #[test]
-fn an_agents_item_is_one_not_yet_done_before_one_that_is_then_the_newest() {
+fn an_agents_item_is_one_not_yet_done_before_one_that_is_then_the_one_stamped_last() {
     let conn = test_conn();
     let p = project(&conn, "p1", "fletch");
     let stamp = |title: &str, agent: &str, status: ItemStatus| {
@@ -476,7 +476,20 @@ fn an_agents_item_is_one_not_yet_done_before_one_that_is_then_the_newest() {
     assert_eq!(
         for_agent(&conn, "w1").unwrap().unwrap().id,
         newer.id,
-        "among those not done, the newest"
+        "among those not done, the one stamped last"
+    );
+
+    // Handed the older item after the newer one: the later hand-off is the
+    // one in hand, though it was created first.
+    conn.execute(
+        "UPDATE roadmap_items SET updated_at = updated_at + 60000 WHERE id = ?1",
+        [&working.id],
+    )
+    .unwrap();
+    assert_eq!(
+        for_agent(&conn, "w1").unwrap().unwrap().id,
+        working.id,
+        "hand-off order, not creation order"
     );
 }
 
