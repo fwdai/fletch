@@ -23,6 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RoadmapItem } from "@/api";
 import { useEngine } from "@/api/engine";
 import { applyRowEvent, createRowSync } from "@/rowSync";
+import { useGate } from "@/store/capabilities";
 
 /** How one project's board is doing.
  *
@@ -164,6 +165,38 @@ export function useRoadmapRows(
 /** One project's snapshot attempt — read, or a reason it wasn't. */
 type Snapshot = { id: string; rows: RoadmapItem[] } | Failed;
 type Failed = { id: string; failure: string };
+
+/** The item each agent is working, by agent id: the row stamped with it in
+ *  `agent_id` — a queue-built item (`active`, then `in_review` and `done`) or a
+ *  manual hand-off (`proposed | open`). An agent named on several rows is
+ *  working the one not yet `done`, and among equals the newest. */
+export function itemsByAgent(rows: readonly RoadmapItem[]): ReadonlyMap<string, RoadmapItem> {
+  const byAgent = new Map<string, RoadmapItem>();
+  for (const row of rows) {
+    if (!row.agent_id) continue;
+    const held = byAgent.get(row.agent_id);
+    if (!held || outranks(row, held)) byAgent.set(row.agent_id, row);
+  }
+  return byAgent;
+}
+
+function outranks(a: RoadmapItem, b: RoadmapItem): boolean {
+  const aDone = a.status === "done";
+  const bDone = b.status === "done";
+  if (aDone !== bDone) return bDone;
+  return a.created_at > b.created_at;
+}
+
+/** [`itemsByAgent`] over the boards of `projectIds`, live — for a surface that
+ *  holds agents and names the ticket each is working: the workspace header, a
+ *  sidebar project group. Ids may repeat and come in any order (they are
+ *  usually the agents' own), and the subscription keys on the set. A host
+ *  without the roadmap has no items to name, so it is never asked. */
+export function useItemsByAgent(projectIds: readonly string[]): ReadonlyMap<string, RoadmapItem> {
+  const gated = useGate("roadmap") !== null;
+  const { rows } = useRoadmapRows(gated ? [] : [...new Set(projectIds)].sort());
+  return useMemo(() => itemsByAgent(rows), [rows]);
+}
 
 /** One row by id, live — for a surface that holds an item id but no board.
  *

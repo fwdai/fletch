@@ -6,14 +6,23 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// This Mac's engine answers the sidebar's one read (its workflow runs) with
-// none, and its event streams with nothing.
+// This Mac's engine answers the sidebar's reads — its workflow runs with none,
+// a project's roadmap with whatever `board` holds for it — and its event
+// streams with nothing.
+const board = vi.hoisted(() => ({ items: [] as RoadmapItem[] }));
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: (op: string) => Promise.resolve(op === "wf_list_runs" ? [] : undefined),
+  invoke: (op: string, args?: { projectId?: string }) =>
+    Promise.resolve(
+      op === "wf_list_runs"
+        ? []
+        : op === "roadmap_list_items"
+          ? board.items.filter((i) => i.project_id === args?.projectId)
+          : undefined,
+    ),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}) }));
 
-import type { AgentRecord, ProjectRef, Workspace } from "@/api";
+import type { AgentRecord, ProjectRef, RoadmapItem, Workspace } from "@/api";
 import type { Transport } from "@/api/transport";
 import { hostStore, stopHost, useAppStore } from "@/store";
 import { LOCAL_ENVIRONMENT_ID } from "@/store/environments";
@@ -44,7 +53,8 @@ const workspace = (projects: ProjectRef[], agents: AgentRecord[]) =>
 
 /** A paired host that answers every read with nothing. */
 const quietHost: Transport = {
-  call: <T,>(op: string) => Promise.resolve((op === "wf_list_runs" ? [] : undefined) as T),
+  call: <T,>(op: string) =>
+    Promise.resolve((op === "wf_list_runs" || op === "roadmap_list_items" ? [] : undefined) as T),
   on: () => Promise.resolve(() => {}),
 };
 
@@ -95,7 +105,24 @@ const groupLabels = () =>
   [...document.querySelectorAll(".proj .pname")].map((el) => el.textContent);
 const chipOf = (el: Element) => el.querySelector(".host-chip")?.textContent ?? null;
 
+/** A row on This Mac's `fletch` board, stamped with `agent_id`. */
+const ticket = (code: string, title: string, agent_id: string): RoadmapItem => {
+  const row: Partial<RoadmapItem> = {
+    id: code,
+    project_id: "p1",
+    code,
+    title,
+    why: "",
+    status: "active",
+    accept: [],
+    agent_id,
+    created_at: 0,
+  };
+  return row as RoadmapItem;
+};
+
 beforeEach(() => {
+  board.items = [];
   useAppStore.setState(useAppStore.getInitialState(), true);
   Element.prototype.scrollIntoView ??= () => {};
 });
@@ -194,6 +221,42 @@ describe("Sidebar", () => {
     act(() => stepSelection(1));
     expect(useAppStore.getState().activeEnvironmentId).toBe(LOCAL_ENVIRONMENT_ID);
     expect(rowTitled("Mine").classList).toContain("active");
+  });
+
+  it("names an agent working a roadmap item by the item, and leaves every other row as it was", async () => {
+    board.items = [ticket("FLT-7", "Show the ticket in the workspace", "fuji")];
+    useAppStore.setState({
+      workspace: workspace(
+        [project("/w/fletch", "p1")],
+        [
+          agent("fuji", "p1", "/w/fletch", "Mine", minutesAgo(1)),
+          agent("vesuvius", "p1", "/w/fletch", "Ad hoc", minutesAgo(4)),
+        ],
+      ),
+    });
+    // The studio's `fuji` shares the id but not the board: This Mac's board
+    // stamps This Mac's workspace.
+    studio();
+    render(<Sidebar />);
+
+    const bound = (await screen.findByText("Show the ticket in the workspace")).closest(".agent");
+    const title = bound?.querySelector(".ag-title");
+    expect(title?.querySelector(".ag-code")?.textContent).toBe("FLT-7");
+    expect(title?.getAttribute("title")).toBe("FLT-7 Show the ticket in the workspace");
+    expect(title?.classList).not.toContain("ag-name-draft");
+    expect(chipOf(bound as Element)).toBeNull();
+    expect(screen.queryByText("Mine")).toBeNull();
+
+    for (const name of ["Ad hoc", "Theirs", "Atlas work"]) {
+      const row = rowTitled(name);
+      expect(row.querySelector(".ag-code")).toBeNull();
+      expect(row.querySelector(".ag-title")?.textContent).toBe(name);
+      expect(row.querySelector(".ag-title")?.classList).toContain("ag-name-draft");
+    }
+    // The order is the sidebar's own, newest first.
+    const fletch = document.querySelector(".proj[data-repo-path='/w/fletch']");
+    const titles = [...(fletch?.querySelectorAll(".ag-title") ?? [])].map((el) => el.textContent);
+    expect(titles).toEqual(["FLT-7Show the ticket in the workspace", "Theirs", "Ad hoc"]);
   });
 
   it("keeps an offline host's last-known rows, its chip saying so", () => {

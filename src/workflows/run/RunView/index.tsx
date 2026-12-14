@@ -15,13 +15,14 @@ import { useEngine } from "@/api/engine";
 import type { WfRun, WfRunStatus } from "../../../api";
 import { Icon } from "../../../components/Icon";
 import { PanelToggle } from "../../../components/PanelToggle";
+import { RoadmapChip } from "../../../components/RoadmapChip";
 import { Button } from "../../../components/ui/Button";
+import { useRoadmapRow } from "../../../roadmapRows";
 import { useAppStore } from "../../../store";
 import { resolveAlias } from "../../shared";
 import type { Spec } from "../../spec";
 import { runChip } from "../status";
 import { flattenSteps, type StepDesc } from "./flatten";
-import { RoadmapChip } from "./RoadmapChip";
 import { Stepper } from "./Stepper";
 import { type FocusRequest, ThreadView } from "./ThreadView";
 import { useRunDetail } from "./useRunDetail";
@@ -43,6 +44,10 @@ export function RunView({ id }: { id: string }) {
   const [focus, setFocus] = useState<FocusRequest | null>(null);
 
   const run = detail?.run ?? null;
+  // Which roadmap item asked for this run, when one did — followed by id: nothing
+  // above this pane holds the board, and a run outlives the screen the item was
+  // queued from.
+  const roadmapItem = useRoadmapRow(run?.roadmap_item_id ?? null);
   const spec = (run?.spec ?? null) as Spec | null;
   const attempts = detail?.attempts ?? [];
   // The attempts and agent records let a retired run's on-the-fly stages (an
@@ -137,10 +142,7 @@ export function RunView({ id }: { id: string }) {
             {run.name} · <span className="mono">{run.branch}</span>
           </div>
         </div>
-        {/* Which roadmap item asked for this run, when one did. */}
-        {run.roadmap_item_id && (
-          <RoadmapChip itemId={run.roadmap_item_id} projectId={run.project_id} />
-        )}
+        {roadmapItem && <RoadmapChip item={roadmapItem} />}
         <StatusPill status={run.status} />
         {stoppable && (
           <Button

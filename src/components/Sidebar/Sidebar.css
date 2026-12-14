@@ -566,6 +566,12 @@ button.pname:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A roadmap item's code ahead of its title, as the board's card leads with it. */
+.agent-row .ag-code {
+  margin-right: 6px;
+  color: var(--fg-3);
+  font-weight: 500;
+}
 .ag-name.ag-name-draft {
   color: var(--fg-1);
   font-weight: 500;

@@ -53,6 +53,8 @@
 /* After ProjectScreen.css (it composes on the page shell) and after
    Chat.css/Composer.css, whose message + composer skins it reuses. */
 @import "./components/RoadmapScreen/Roadmap/Roadmap.css";
+/* After Roadmap.css: the chip's card reuses the board's why and checklist. */
+@import "./components/RoadmapChip/RoadmapChip.css";
 @import "./components/Stats/Stats.css";
 /* After Stats.css: the Activity sections compose on its chart + stat
    primitives (`.act-key` matches the `.mb-bar` ramp, the shipped skeleton
