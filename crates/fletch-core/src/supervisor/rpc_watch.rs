@@ -190,6 +190,9 @@ fn handle_rpc_event(sup: &Supervisor, ctx: &Arc<EngineCtx>, agent_id: &str, even
                 }
             }
             sup.fetch_and_emit_pr_state(ctx.clone(), agent_id.to_string());
+            // An item the queue is building with this agent goes to review
+            // on this PR now, not on the drainer's next tick.
+            crate::roadmap::drainer::nudge();
             // A PR just opened: the local reviewer's cue (`review::engine`),
             // in the background — the spawn it may start is not the op's.
             if let Some(sup) = ctx.supervisor() {
