@@ -27,6 +27,11 @@
   white-space: nowrap;
   overflow: hidden;
 }
+.center-h .t-name.t-handle {
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  color: var(--fg-2);
+}
 .center-h .t-name > :last-child {
   flex: 1;
   min-width: 0;

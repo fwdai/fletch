@@ -29,14 +29,23 @@ interface Props {
 }
 
 export function WorkspaceHeader({ agent, item, state, compactChip = false }: Props) {
+  const onWorkPage = state !== undefined;
   return (
     <div className="center-h flex-center">
       <PanelToggle side="left" />
 
       <div className="task">
-        <div className="t-name">
-          <span title={agentTitle(agent)}>{agentTitle(agent)}</span>
-        </div>
+        {onWorkPage ? (
+          // The page under this header titles the work, so the header leads
+          // with the workspace's handle instead of saying the title twice.
+          <div className="t-name t-handle mono text-sm">
+            <span title={`Workspace ${agent.name}`}>{agent.name}</span>
+          </div>
+        ) : (
+          <div className="t-name">
+            <span title={agentTitle(agent)}>{agentTitle(agent)}</span>
+          </div>
+        )}
       </div>
 
       {item && <RoadmapChip item={item} compact={compactChip} />}
