@@ -54,8 +54,9 @@ describe("Home", () => {
     render(<Home />);
 
     const row = (await screen.findByText("Acme")).closest("button") as HTMLElement;
-    // An empty stage is left out, not shown as 0.
-    expect(row.textContent).toMatch(/Acme1being built2queued$/);
+    // An empty stage is left out, not shown as 0. Awaited: a count mounts at
+    // 0 and takes its value in an effect.
+    await vi.waitFor(() => expect(row.textContent).toMatch(/Acme1being built2queued$/));
     // Nothing in Relay's pipeline, so no row for it.
     expect(screen.queryAllByTitle("Open roadmap")).toHaveLength(1);
 
