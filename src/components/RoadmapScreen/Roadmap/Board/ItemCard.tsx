@@ -50,7 +50,7 @@ const STATE: Partial<Record<ItemStatus, { label: string; cls: string; tip: strin
     // is the difference between "check back here" and "go merge it". "Mark
     // done" on the card is the manual fallback for when the watch can't see
     // the merge (revoked token, deleted PR).
-    tip: "Its run opened a pull request — merge it and this ships on its own",
+    tip: "Its pull request is open — merge it and this ships on its own",
   },
   // Rejected rows normally render in the board's "Not doing" section rather
   // than as cards — this entry is what keeps a card that does hold one (a
@@ -129,13 +129,16 @@ interface Props {
   /** Lift this item's hold. Only on a held row, and never available to the PM —
    *  releasing is the user's alone. */
   onRelease?: () => void;
-  /** Open the run this item is being built by. Only on an item with a run. */
+  /** Open the run this item is being built by. Only on an item with a run. An
+   *  item built by an agent opens that agent's chat instead, from the card. */
   onOpenRun?: () => void;
   /** The live row of the run this item is tied to (`run_id`), when the workflow
    *  engine still has one. Read for the pearl's label. */
   run?: WfRun;
   /** The workflow this item would run under ("Project default" resolved), or
-   *  null when nothing would run it — the queue would stall on it. */
+   *  null when none is named — an agent builds it. Absent when the card says
+   *  nothing about it (read-only, or a named workflow that no longer resolves,
+   *  which the queue reports itself). */
   workflowName?: string | null;
   /** Why this item isn't moving, straight from the queue: the drainer's reason
    *  a queued row is stuck, or the merge sweep's "PR #N was closed without
@@ -204,15 +207,25 @@ export function ItemCard({
   const agentName = useAppStore((s) =>
     agentId ? (s.workspace?.agents.find((a) => a.id === agentId)?.name ?? null) : null,
   );
-  /** The manual hand-off ("Send to an agent"): an agent is on this item and no
-   *  run owns it, so the queue isn't driving — the user is.
+  /** The manual hand-off ("Send to an agent"): an agent is on this item before
+   *  the queue has it, so the queue isn't driving — the user is. From `active`
+   *  on, an agent on the row is the queue's own build (no workflow named), and
+   *  reads like a run.
    *
    *  Keyed on the *stamp*, not on the name resolving: the stamp is what hides
    *  Queue and what makes the drainer skip the row, so an item whose agent has
    *  since been deleted must still show that — otherwise it sits on the board
    *  with no builder, no queue affordance, and no explanation. That row is
    *  exactly the one that needs "Take it back". */
-  const handedOff = !!agentId && !item.item.run_id;
+  const handedOff =
+    !!agentId && !item.item.run_id && (item.status === "proposed" || item.status === "open");
+  /** The agent lives in the workspace this full-screen page covers, so
+   *  selecting it and getting out of the way is the whole navigation (same move
+   *  as "View run"). */
+  const openAgent = () => {
+    selectAgent(agentId as string);
+    closeProjectScreen();
+  };
   /** In review with a PR the merge sweep can't poll: it has the URL but no
    *  number, which is exactly the state `merge_sweep::pollable` skips. */
   const unpollable =
@@ -312,21 +325,12 @@ export function ItemCard({
       )}
 
       {/* The manual hand-off, visible without an expand: the queue doesn't own
-          this item, an agent does. Clicking goes there — the agent lives in the
-          workspace this full-screen page covers, so selecting it and getting out
-          of the way is the whole navigation (same move as "View run") — and
-          "Take it back" is the way out of the state entirely. */}
+          this item, an agent does. Clicking goes there, and "Take it back" is
+          the way out of the state entirely. */}
       {handedOff && (
         <div className="rm-handoff-row flex-center">
           {agentName ? (
-            <button
-              type="button"
-              className="rm-handoff flex-center text-xs"
-              onClick={() => {
-                selectAgent(agentId as string);
-                closeProjectScreen();
-              }}
-            >
+            <button type="button" className="rm-handoff flex-center text-xs" onClick={openAgent}>
               <Icon name="sparkle" size={11} />
               <span className="rm-handoff-t truncate">Handed to {agentName}</span>
               <Icon name="arrowR" size={11} className="rm-handoff-go" />
@@ -416,19 +420,19 @@ export function ItemCard({
                   after {d}
                 </span>
               ))}
-              {/* What the queue would run this under, so the user knows before
-                  they queue rather than after it stalls. */}
-              {(onQueue || onUnqueue) && (
+              {/* What the queue would build this with, so the user knows before
+                  they queue. */}
+              {(onQueue || onUnqueue) && workflowName !== undefined && (
                 <span
-                  className={`rm-wf iflex-center mono text-xs ${workflowName ? "" : "none"}`}
+                  className="rm-wf iflex-center mono text-xs"
                   title={
                     workflowName
                       ? `Runs under the ${workflowName} workflow`
-                      : "No workflow set on this item and no project default — the queue can't run it yet"
+                      : "No workflow set — an agent builds it and opens a pull request"
                   }
                 >
-                  <Icon name="combine" size={11} />
-                  <span className="truncate">{workflowName ?? "no workflow"}</span>
+                  <Icon name={workflowName ? "combine" : "sparkle"} size={11} />
+                  <span className="truncate">{workflowName ?? "agent"}</span>
                 </span>
               )}
             </div>
@@ -484,6 +488,13 @@ export function ItemCard({
               {onOpenRun && (
                 <Button variant="outline" size="sm" onClick={onOpenRun}>
                   <Icon name="combine" size={11} /> View run
+                </Button>
+              )}
+              {/* The agent that built (or is building) this, when it still
+                  exists — the agent build's "View run". */}
+              {agentName && !handedOff && !item.item.run_id && (
+                <Button variant="outline" size="sm" onClick={openAgent}>
+                  <Icon name="sparkle" size={11} /> View agent
                 </Button>
               )}
               {onUnqueue && (

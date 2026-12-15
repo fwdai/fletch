@@ -25,7 +25,8 @@ export interface ProjectWorkflows {
    *  not false, and the UI must not warn about it. */
   ready: boolean;
   /** What an item will actually run under: its override, else the project
-   *  default. `null` means nothing would run it — the queue would stall. */
+   *  default. `null` when neither names one (an agent builds it) or the named
+   *  one is gone (the queue wedges on it). */
   resolve: (workflowDefId: string | null) => Definition | null;
 }
 

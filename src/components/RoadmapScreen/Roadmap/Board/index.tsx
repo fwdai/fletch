@@ -70,6 +70,7 @@ export function Board({
     events,
     reviews,
     runsById,
+    builders,
     codes,
     inbox,
     addItem,
@@ -97,6 +98,7 @@ export function Board({
     workflows,
   } = roadmap;
   const selectRun = useAppStore((s) => s.selectRun);
+  const selectAgent = useAppStore((s) => s.selectAgent);
   const closeProjectScreen = useAppStore((s) => s.closeProjectScreen);
 
   // The run lives in the workspace, which this full-screen page covers — select
@@ -107,6 +109,14 @@ export function Board({
       closeProjectScreen();
     },
     [selectRun, closeProjectScreen],
+  );
+  // The same move for an agent building an item: the "Needs you" card's gesture.
+  const openAgent = useCallback(
+    (agentId: string) => {
+      selectAgent(agentId);
+      closeProjectScreen();
+    },
+    [selectAgent, closeProjectScreen],
   );
 
   // Every row the board draws, in priority order — ghosts included, since a
@@ -120,12 +130,12 @@ export function Board({
   const dnd = useBoardDnd({ rows: drawn.map((i) => i.item), moveItem, setRanks });
 
   /** What is in motion right now — the rail above the groups. Derived here rather
-   *  than in `useRoadmap` because it is pure composition of three things this
-   *  component already has in hand, and nothing outside the board reads it. The
-   *  rules live in InFlightRail/select.ts. */
+   *  than in `useRoadmap` because it is pure composition of things this component
+   *  already has in hand, and nothing outside the board reads it. The rules live
+   *  in InFlightRail/select.ts. */
   const inFlight = useMemo(
-    () => buildInFlight({ items: items.map((i) => i.item), runsById, reviews }),
-    [items, runsById, reviews],
+    () => buildInFlight({ items: items.map((i) => i.item), runsById, reviews, builders }),
+    [items, runsById, reviews, builders],
   );
 
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -177,6 +187,16 @@ export function Board({
   );
   const ghostIds = useMemo(() => ghosts.map((g) => g.item.id), [ghosts]);
   const openNew = (horizon: Horizon) => setEditing({ item: null, horizon });
+  /** What the queue would build a row with: its workflow's name, `null` when no
+   *  workflow is named (an agent builds it), or `undefined` until the workflows
+   *  load and for a named one that doesn't resolve — the queue wedges on that and
+   *  says so itself. */
+  const workflowLabel = (row: RoadmapItem): string | null | undefined => {
+    if (!workflows.ready) return undefined;
+    const named = workflows.resolve(row.workflow_def_id);
+    if (named) return named.name;
+    return (row.workflow_def_id ?? workflows.defaultId) ? undefined : null;
+  };
 
   // Only the width is set inline. The stylesheet's min/max stay in force, so a
   // width persisted on a wide window can't crush the chat on a narrow one — the
@@ -236,6 +256,7 @@ export function Board({
         onFocusItem={revealItem}
         onReleaseItem={readOnly ? undefined : releaseItem}
         onReleaseProject={readOnly ? undefined : releaseProject}
+        onOpenAgent={openAgent}
       />
 
       {/* The pipeline, right under the decisions. The pair is the board's status
@@ -372,11 +393,7 @@ export function Board({
                       note={notes.get(row.id)}
                       events={events.get(row.id)}
                       run={row.run_id ? runsById.get(row.run_id) : undefined}
-                      workflowName={
-                        writable
-                          ? (workflows.resolve(row.workflow_def_id)?.name ?? null)
-                          : undefined
-                      }
+                      workflowName={writable ? workflowLabel(row) : undefined}
                       onToggle={() => toggleItem(it.code, row.id)}
                       onEdit={
                         ghost || readOnly

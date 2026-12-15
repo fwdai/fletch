@@ -83,6 +83,7 @@ pub(crate) fn patch_for(verdict: &Verdict) -> Option<ItemPatch> {
         Verdict::Abandoned => Some(ItemPatch {
             status: Some(ItemStatus::Open),
             run_id: Some(None),
+            agent_id: Some(None),
             ..Default::default()
         }),
     }

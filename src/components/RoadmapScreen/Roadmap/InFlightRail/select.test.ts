@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ItemStatus, PrChecks, RoadmapItem, RoadmapItemReview, WfRun } from "@/api";
+import type { Builder } from "../builders";
 import { buildInFlight } from "./select";
 
 // ── fixtures ──────────────────────────────────────────────────────────────────
@@ -170,6 +171,71 @@ describe("buildInFlight — active rows", () => {
     // never as another board's.
     const rail = railOf(item({ id: "a", run_id: "elsewhere" }));
     expect(rail[0]).toMatchObject({ state: "running", tone: "info", building: true });
+  });
+});
+
+// ── what an agent is building ─────────────────────────────────────────────────
+
+describe("buildInFlight — rows an agent is building", () => {
+  /** An item the queue is building with agent `w1` — no workflow named for it. */
+  const building = (over: Partial<RoadmapItem> = {}) =>
+    item({ id: "a", agent_id: "w1", title: "Ship it", ...over });
+  const builders = (builder: Builder) => new Map<string, Builder>([["w1", builder]]);
+
+  it("reports a working agent as being built, with its clock", () => {
+    const rail = railOf(building(), {
+      builders: builders({ state: "working", startedAt: 7_000 }),
+    });
+    expect(rail).toEqual([
+      {
+        id: "a",
+        kind: "active",
+        code: "MCA-a",
+        title: "Ship it",
+        state: "running",
+        tone: "info",
+        building: true,
+        startedAt: 7_000,
+      },
+    ]);
+  });
+
+  it("says when the agent is waiting on the user, and keeps the clock", () => {
+    const rail = railOf(building(), {
+      builders: builders({ state: "waiting", startedAt: 7_000 }),
+    });
+    expect(rail[0]).toMatchObject({
+      state: "waiting on you",
+      tone: "attention",
+      building: false,
+      startedAt: 7_000,
+    });
+  });
+
+  it("reads a bound PR as finishing, with no clock left to run", () => {
+    const rail = railOf(building(), { builders: builders({ state: "pr", startedAt: 7_000 }) });
+    expect(rail[0]).toMatchObject({ state: "finishing", tone: "info", building: false });
+    expect(rail[0].startedAt).toBeUndefined();
+  });
+
+  it("still lists a row whose agent the store hasn't loaded", () => {
+    const rail = railOf(building());
+    expect(rail[0]).toMatchObject({ state: "running", building: true, startedAt: undefined });
+  });
+
+  it("lets a hold outrank a working agent", () => {
+    const rail = railOf(building({ hold_reason: "confirm the scope" }), {
+      builders: builders({ state: "working" }),
+    });
+    expect(rail[0]).toMatchObject({ state: "held", tone: "attention", building: false });
+  });
+
+  it("reads a row with a run by its run, whatever agent is on it", () => {
+    const rail = railOf(building({ run_id: "r" }), {
+      runsById: new Map([["r", run({ id: "r", status: "failed" })]]),
+      builders: builders({ state: "working" }),
+    });
+    expect(rail[0]).toMatchObject({ state: "run failed", runId: "r" });
   });
 });
 

@@ -13,10 +13,11 @@
 // (with the card itself) a hold can end.
 
 import type { RoadmapItem, RoadmapItemEvent, RoadmapProjectHold } from "@/api";
+import { type Builder, buildingAgent } from "../builders";
 
-/** Why a card is on the strip: `item-*` for something the board itself is
- *  wedged on, `project-*` for something about the whole board. */
-export type NeedsReason = "project-held" | "item-held" | "item-blocked";
+/** Why a card is on the strip: `item-*` for something about one item,
+ *  `project-*` for something about the whole board. */
+export type NeedsReason = "project-held" | "item-held" | "item-waiting" | "item-blocked";
 
 /** Ordering buckets, most-decidable-first — the same principle as queue.ts's
  *  BUCKET (a card you can clear in one gesture floats above one that needs a
@@ -25,11 +26,14 @@ export type NeedsReason = "project-held" | "item-held" | "item-blocked";
  *                    this board dispatches until it is lifted.
  *   1 item-held    — one click, one item. Below the board-wide hold because it
  *                    stops less.
- *   2 blocked      — the wedge that needs editing dependencies, not a ruling. */
+ *   2 item-waiting — the agent building an item stopped short of a PR: a trip to
+ *                    its chat, and it holds a queue slot until then.
+ *   3 blocked      — the wedge that needs editing dependencies, not a ruling. */
 export const BUCKET: Record<NeedsReason, number> = {
   "project-held": 0,
   "item-held": 1,
-  "item-blocked": 2,
+  "item-waiting": 2,
+  "item-blocked": 3,
 };
 
 export interface NeedsCard {
@@ -53,6 +57,8 @@ export interface NeedsCard {
    *  ("MCA-101 → MCA-104 → MCA-101"), or a hold's reason. Absent when the writer
    *  recorded none (a hold always has one — it is required). */
   detail?: string;
+  /** The agent an `item-waiting` card opens — the one building the item. */
+  agentId?: string;
 }
 
 export interface NeedsInput {
@@ -67,6 +73,10 @@ export interface NeedsInput {
    *  trail (there isn't one — a board-wide stop belongs to no item), which is
    *  also why it is the one card with no item. */
   projectHold?: RoadmapProjectHold | null;
+  /** The agents building items, by agent id (`useBuilders`). An item whose
+   *  agent is absent gets no card: the store holds no live record of it, and
+   *  the drainer settles the item on its next tick. */
+  builders?: ReadonlyMap<string, Builder>;
 }
 
 /** The newest event per item id. `created_at` ties fall to the row seen last,
@@ -142,12 +152,34 @@ export function buildNeedsYou(input: NeedsInput): NeedsCard[] {
     });
   }
 
+  // ── agents building an item that stopped short of a pull request ──
+  // Its turn ended (it asked something, or simply stopped) or it paused on a
+  // question, and no PR is bound: nothing moves until the user answers in its
+  // chat. A held item already has its card above, and one Release is the
+  // decision there.
+  for (const item of input.items) {
+    const agentId = buildingAgent(item);
+    if (!agentId || item.hold_reason) continue;
+    if (input.builders?.get(agentId)?.state !== "waiting") continue;
+    cards.push({
+      id: `waiting:${item.id}`,
+      reason: "item-waiting",
+      bucket: BUCKET["item-waiting"],
+      activityAt: item.updated_at,
+      itemId: item.id,
+      code: item.code,
+      title: item.title,
+      agentId,
+    });
+  }
+
   // ── items the board itself is wedged on ──
   // `blocked` is the durable kind for a *standing* blockage — one that will not
-  // resolve without a person: a dependency cycle, a queued item with no workflow
-  // to run it under, an invalid stored spec, a project with no repo, a watched
-  // pull request that stopped answering. So this survives a reload the way the
-  // transient queue note doesn't, and every one of those reaches the strip.
+  // resolve without a person: a dependency cycle, a dependency that was
+  // rejected, a named workflow that is missing or invalid, a project with no
+  // repo, a watched pull request that stopped answering. So this survives a
+  // reload the way the transient queue note doesn't, and every one of those
+  // reaches the strip.
   //
   // Two gates, because either alone lies: an item whose *newest* word is
   // something else has moved on, and one that is no longer `queued` is not

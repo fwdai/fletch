@@ -8,6 +8,7 @@
 //! persistence. Hold *release* is user-only (invariant 2); the PM may place holds
 //! but cannot lift them. Dep writes must stay acyclic ([`deps`]) or the queue wedges.
 
+mod agent_build;
 pub mod assignments;
 pub mod autonomy;
 pub mod brakes;

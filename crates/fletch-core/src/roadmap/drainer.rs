@@ -1,8 +1,11 @@
-//! Background queue: turns `queued` items into workflows and reflects runs onto the board.
+//! Background queue: turns `queued` items into builds and reflects them onto the board.
+//!
+//! An item builds under a workflow run when one is named for it (its own, else the
+//! project's default), and with an ordinary agent otherwise ([`super::agent_build`]).
 //!
 //! Status *is* the queue (`queued` + `rank`); no separate queue table. Horizon does not
 //! gate dispatch. Brakes stop claim/dispatch only — settle still runs (reflecting a
-//! finished run is not autonomy). A hold is transitive for deps: landed means `done`
+//! finished build is not autonomy). A hold is transitive for deps: landed means `done`
 //! and not held. Cap/autoqueue never override a hold (invariant 2).
 //!
 //! DB work stays inside a `parking_lot` guard with no `.await`; the claim
@@ -18,6 +21,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use tokio::sync::Notify;
 
+use super::agent_build;
 use super::events::{self, EventActor, EventKind, ItemEvent, TrailEntry};
 use super::review;
 use super::types::{ItemPatch, ItemStatus, RoadmapItem};
@@ -160,8 +164,8 @@ pub(crate) const RUN_UNLAUNCHABLE: &str = "its run couldn't be started";
 
 pub(crate) fn release_kind(why: &str) -> EventKind {
     match why {
-        RUN_CANCELED => EventKind::RunCanceled,
-        RUN_DELETED => EventKind::RunDeleted,
+        RUN_CANCELED | agent_build::AGENT_ARCHIVED => EventKind::RunCanceled,
+        RUN_DELETED | agent_build::AGENT_DELETED => EventKind::RunDeleted,
         _ => EventKind::RunFailed,
     }
 }
@@ -205,6 +209,7 @@ pub(crate) fn settlement_patch(outcome: &Settlement, pr: Option<&FinalizedPr>) -
         Settlement::Released(_) => ItemPatch {
             status: Some(ItemStatus::Open),
             run_id: Some(None),
+            agent_id: Some(None),
             ..Default::default()
         },
     }
@@ -238,10 +243,25 @@ pub(crate) fn build_brief(item: &RoadmapItem, deps: &[&RoadmapItem]) -> String {
     lines.join("\n")
 }
 
+/// How a claimed item is built: under the workflow named for it, or with an
+/// ordinary agent when none is.
+enum Build {
+    Workflow { definition_id: String, spec: Spec },
+    Agent,
+}
+
+impl Build {
+    fn definition_id(&self) -> Option<&str> {
+        match self {
+            Build::Workflow { definition_id, .. } => Some(definition_id),
+            Build::Agent => None,
+        }
+    }
+}
+
 struct Plan {
     item: RoadmapItem,
-    definition_id: String,
-    spec: Spec,
+    build: Build,
     repo_path: String,
     brief: String,
 }
@@ -362,37 +382,51 @@ fn collect_settlements(db: &Db, project_id: &str) -> Option<Vec<Settled>> {
         items
             .into_iter()
             .filter(|i| i.status == ItemStatus::Active)
-            .filter(|i| i.run_id.is_some() || i.agent_id.is_none())
-            .map(|item| {
-                let adopted_run_id = match &item.run_id {
-                    Some(_) => None,
-                    None => dispatched_run_id(&conn, &item.id),
-                };
-                let run_id = item.run_id.clone().or_else(|| adopted_run_id.clone());
-                let status = match &run_id {
-                    Some(id) => run_status(&conn, id),
-                    None => None,
-                };
-                let pr = match status {
-                    Some(RunStatus::Done) => {
-                        run_id.as_deref().and_then(|id| finalized_pr(&conn, id))
+            .filter_map(
+                |item| match item.agent_id.clone().filter(|_| item.run_id.is_none()) {
+                    Some(agent_id) => {
+                        let (outcome, pr) = agent_build::settlement(&conn, &agent_id)?;
+                        Some(Settled {
+                            item,
+                            outcome,
+                            pr,
+                            adopted_run_id: None,
+                        })
                     }
-                    _ => None,
-                };
-                let outcome = match run_id {
-                    None => Settlement::Released(RUN_NEVER_STARTED),
-                    Some(_) => settle(status, pr.as_ref()),
-                };
-                Settled {
-                    item,
-                    outcome,
-                    pr,
-                    adopted_run_id,
-                }
-            })
+                    None => Some(run_settled(&conn, item)),
+                },
+            )
             .filter(|s| s.outcome != Settlement::Running || s.adopted_run_id.is_some())
             .collect(),
     )
+}
+
+/// An `active` item with no agent on it, or a run: settled by its run, the one
+/// recorded or a live one adopted after a restart.
+fn run_settled(conn: &Connection, item: RoadmapItem) -> Settled {
+    let adopted_run_id = match &item.run_id {
+        Some(_) => None,
+        None => dispatched_run_id(conn, &item.id),
+    };
+    let run_id = item.run_id.clone().or_else(|| adopted_run_id.clone());
+    let status = match &run_id {
+        Some(id) => run_status(conn, id),
+        None => None,
+    };
+    let pr = match status {
+        Some(RunStatus::Done) => run_id.as_deref().and_then(|id| finalized_pr(conn, id)),
+        _ => None,
+    };
+    let outcome = match run_id {
+        None => Settlement::Released(RUN_NEVER_STARTED),
+        Some(_) => settle(status, pr.as_ref()),
+    };
+    Settled {
+        item,
+        outcome,
+        pr,
+        adopted_run_id,
+    }
 }
 
 fn conclude(
@@ -538,7 +572,7 @@ fn plan_and_claim(conn: &Connection, project_id: &str, cap: usize) -> Claim {
     let done = done_codes(&items);
     let known: HashSet<String> = items.iter().map(|i| i.code.clone()).collect();
     let queued = dispatchable(&items);
-    let live = live_run_count(conn, project_id);
+    let live = live_run_count(conn, project_id) + agent_build::live_count(conn, project_id);
 
     let item = match pick_next(&queued, live, cap, &done, &known) {
         Decision::Dispatch(i) => queued[i].clone(),
@@ -557,14 +591,13 @@ fn plan_and_claim(conn: &Connection, project_id: &str, cap: usize) -> Claim {
     match claim_item(
         conn,
         &item.id,
-        &prep.definition_id,
+        prep.build.definition_id(),
         prep.workflow_name.as_deref(),
     ) {
         Ok(Some((claimed, event))) => Claim::Claimed(
             Box::new(Plan {
                 item: claimed,
-                definition_id: prep.definition_id,
-                spec: prep.spec,
+                build: prep.build,
                 repo_path: prep.repo_path,
                 brief: prep.brief,
             }),
@@ -629,14 +662,14 @@ fn claim_when_blocked(
 }
 
 struct DispatchPrep {
-    definition_id: String,
-    spec: Spec,
+    build: Build,
     repo_path: String,
     brief: String,
     workflow_name: Option<String>,
 }
 
-/// Workflow / repo / brief for a dispatchable item, or a wedge message.
+/// Build / repo / brief for a dispatchable item, or a wedge message. No workflow
+/// named anywhere is an agent build; a named one that won't load is a wedge.
 fn resolve_for_dispatch(
     conn: &Connection,
     project_id: &str,
@@ -644,15 +677,19 @@ fn resolve_for_dispatch(
     items: &[RoadmapItem],
 ) -> Result<DispatchPrep, String> {
     let project_default = project_setting(conn, project_id, DEFAULT_WORKFLOW_KEY);
-    let Some(definition_id) = resolve_workflow(item, project_default.as_deref()) else {
-        return Err(
-            "No workflow to run it under. Pick one on this item, or set the project's \
-             default workflow."
-                .to_string(),
-        );
-    };
-    let Some(spec) = definition_spec(conn, &definition_id) else {
-        return Err("Its workflow is missing or no longer valid — pick another.".to_string());
+    let build = match resolve_workflow(item, project_default.as_deref()) {
+        Some(definition_id) => {
+            let Some(spec) = definition_spec(conn, &definition_id) else {
+                return Err(
+                    "Its workflow is missing or no longer valid — pick another.".to_string()
+                );
+            };
+            Build::Workflow {
+                definition_id,
+                spec,
+            }
+        }
+        None => Build::Agent,
     };
     let Some(repo_path) = primary_repo_path(conn, project_id) else {
         return Err("This project has no repo to run in.".to_string());
@@ -662,11 +699,13 @@ fn resolve_for_dispatch(
         .iter()
         .filter_map(|code| items.iter().find(|i| &i.code == code))
         .collect();
-    let brief = build_brief(item, &dep_rows);
-    let workflow_name = definition_name(conn, &definition_id);
+    let ticket = build_brief(item, &dep_rows);
+    let (brief, workflow_name) = match &build {
+        Build::Workflow { definition_id, .. } => (ticket, definition_name(conn, definition_id)),
+        Build::Agent => (agent_build::brief(ticket), None),
+    };
     Ok(DispatchPrep {
-        definition_id,
-        spec,
+        build,
         repo_path,
         brief,
         workflow_name,
@@ -701,10 +740,13 @@ pub(crate) fn record_wedge(
     }
 }
 
+/// `queued → active` under the caller's lock. `definition_id` is the workflow
+/// it runs under, `None` for an agent build; the `dispatched` event names what
+/// builds it.
 fn claim_item(
     conn: &Connection,
     item_id: &str,
-    definition_id: &str,
+    definition_id: Option<&str>,
     workflow_name: Option<&str>,
 ) -> rusqlite::Result<Option<(RoadmapItem, ItemEvent)>> {
     match store::get(conn, item_id)? {
@@ -716,7 +758,7 @@ fn claim_item(
         item_id,
         &ItemPatch {
             status: Some(ItemStatus::Active),
-            workflow_def_id: Some(Some(definition_id.to_string())),
+            workflow_def_id: definition_id.map(|id| Some(id.to_string())),
             ..Default::default()
         },
     )?
@@ -729,12 +771,16 @@ fn claim_item(
         &claimed.project_id,
         EventActor::Drainer,
         EventKind::Dispatched,
-        Some(workflow_name.unwrap_or(definition_id)),
+        Some(
+            workflow_name
+                .or(definition_id)
+                .unwrap_or(agent_build::BUILT_BY_AGENT),
+        ),
     )?;
     Ok(Some((claimed, event)))
 }
 
-// Drop DB lock before WorkflowService::launch await.
+// Drop DB lock before the launch / spawn await.
 async fn dispatch(
     ctx: &Arc<EngineCtx>,
     db: &Db,
@@ -743,45 +789,62 @@ async fn dispatch(
 ) {
     let Plan {
         item,
-        definition_id,
-        spec,
+        build,
         repo_path,
         brief,
     } = plan;
-    tracing::info!(item = %item.code, %definition_id, "roadmap drainer: dispatching");
 
-    let launched = service
-        .launch(
+    let started = match build {
+        Build::Workflow {
+            definition_id,
             spec,
-            brief,
-            item.project_id.clone(),
-            repo_path,
-            Some(definition_id),
-            None,
-            Vec::new(),
-            None,
-            Some(item.id.clone()),
-        )
-        .await;
+        } => {
+            tracing::info!(item = %item.code, %definition_id, "roadmap drainer: dispatching");
+            service
+                .launch(
+                    spec,
+                    brief,
+                    item.project_id.clone(),
+                    repo_path,
+                    Some(definition_id),
+                    None,
+                    Vec::new(),
+                    None,
+                    Some(item.id.clone()),
+                )
+                .await
+                .map(|run_id| ItemPatch {
+                    run_id: Some(Some(run_id)),
+                    ..Default::default()
+                })
+                .map_err(|e| (RUN_UNLAUNCHABLE, format!("Couldn't start a run — {e}")))
+        }
+        Build::Agent => {
+            tracing::info!(item = %item.code, "roadmap drainer: dispatching to an agent");
+            agent_build::start(ctx, db, &item.project_id, repo_path, brief)
+                .await
+                .map(|agent_id| ItemPatch {
+                    agent_id: Some(Some(agent_id)),
+                    ..Default::default()
+                })
+                .map_err(|e| {
+                    (
+                        agent_build::AGENT_UNSTARTABLE,
+                        format!("Couldn't start an agent — {e}"),
+                    )
+                })
+        }
+    };
 
-    match launched {
-        Ok(run_id) => write_item(
-            ctx,
-            db,
-            &item.id,
-            ItemPatch {
-                run_id: Some(Some(run_id)),
-                ..Default::default()
-            },
-        ),
-        Err(e) => {
-            tracing::warn!(item = %item.code, error = %e, "roadmap drainer: launch failed");
-            let reason = format!("Couldn't start a run — {e}");
+    match started {
+        Ok(patch) => write_item(ctx, db, &item.id, patch),
+        Err((why, reason)) => {
+            tracing::warn!(item = %item.code, %reason, "roadmap drainer: dispatch failed");
             conclude(
                 ctx,
                 db,
                 &item,
-                &Settlement::Released(RUN_UNLAUNCHABLE),
+                &Settlement::Released(why),
                 None,
                 Some(reason.clone()),
             );

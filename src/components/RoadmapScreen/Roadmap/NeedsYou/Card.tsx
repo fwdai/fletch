@@ -1,8 +1,9 @@
 // NeedsYou/Card.tsx — one decision card. Every card names its item and offers
 // exactly one gesture, and the gesture is the existing one for that decision: a
-// wedge focuses the item whose dependencies have to change, and a hold is
-// released outright — the one decision whose whole resolution is a single
-// click, because the reason for it is already on the row.
+// wedge focuses the item whose dependencies have to change, a hold is released
+// outright — the one decision whose whole resolution is a single click, because
+// the reason for it is already on the row — and an agent that stopped building
+// opens its chat, which is where it is waiting.
 
 import { Icon, type IconName } from "@/components/Icon";
 import { Button } from "@/components/ui/Button";
@@ -11,6 +12,7 @@ import type { NeedsCard, NeedsReason } from "./select";
 const GLYPH: Record<NeedsReason, IconName> = {
   "item-blocked": "graph",
   "item-held": "pause",
+  "item-waiting": "sparkle",
   "project-held": "pause",
 };
 
@@ -21,6 +23,7 @@ const GLYPH: Record<NeedsReason, IconName> = {
 function whyLine(card: NeedsCard): string {
   if (card.reason === "item-held") return `held — ${card.detail}`;
   if (card.reason === "project-held") return `the whole board is held — ${card.detail}`;
+  if (card.reason === "item-waiting") return "its agent stopped — no pull request yet";
   return card.detail ? `dependency cycle — ${card.detail}` : "blocked on its dependencies";
 }
 
@@ -28,6 +31,7 @@ export function DecisionCard({
   card,
   onFocusItem,
   onRelease,
+  onOpenAgent,
 }: {
   card: NeedsCard;
   /** Jump the board to this card's item (expand, scroll, ring). */
@@ -36,6 +40,8 @@ export function DecisionCard({
    *  from the card's reason. Only the user can do this, which is why it is a
    *  button here and not an op the PM has. */
   onRelease: () => void;
+  /** Open the chat of the agent building this card's item. */
+  onOpenAgent: () => void;
 }) {
   const held = card.reason === "item-held" || card.reason === "project-held";
   return (
@@ -64,6 +70,11 @@ export function DecisionCard({
         {held && (
           <Button variant="primary" size="sm" onClick={onRelease}>
             <Icon name="play" size={11} /> Release
+          </Button>
+        )}
+        {card.reason === "item-waiting" && (
+          <Button variant="primary" size="sm" onClick={onOpenAgent}>
+            <Icon name="arrowR" size={11} /> Open chat
           </Button>
         )}
       </div>

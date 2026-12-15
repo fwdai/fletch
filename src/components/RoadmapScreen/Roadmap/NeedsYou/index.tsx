@@ -5,10 +5,11 @@
 // The derivation is a pure selector (select.ts); this file is the strip shell.
 //
 // Nothing here removes a card: every action moves backend state (a release lifts
-// the hold, an edited dependency unwedges the item), the change arrives on
-// `roadmap:item`, and the selector simply stops producing the card. An empty
-// strip renders nothing at all — a "nothing needs you" placeholder above every
-// board would be noise on the board's resting state.
+// the hold, an edited dependency unwedges the item, an answered agent goes back
+// to work), the change arrives on `roadmap:item` or the agent's own status, and
+// the selector simply stops producing the card. An empty strip renders nothing
+// at all — a "nothing needs you" placeholder above every board would be noise on
+// the board's resting state.
 
 import { Icon } from "@/components/Icon";
 import { DecisionCard } from "./Card";
@@ -19,6 +20,7 @@ export function NeedsYou({
   onFocusItem,
   onReleaseItem,
   onReleaseProject,
+  onOpenAgent,
 }: {
   cards: readonly NeedsCard[];
   /** Jump the board to an item by code — the hook's `focusItem`. */
@@ -28,6 +30,9 @@ export function NeedsYou({
   onReleaseItem?: (itemId: string) => void;
   /** Lift the board's hold. Absent for the same reason. */
   onReleaseProject?: () => void;
+  /** Open an agent's chat — where an agent building an item is waiting. Not a
+   *  write, so a read-only board has it too. */
+  onOpenAgent: (agentId: string) => void;
 }) {
   if (cards.length === 0) return null;
 
@@ -54,6 +59,7 @@ export function NeedsYou({
             if (card.reason === "project-held") onReleaseProject?.();
             else if (card.itemId) onReleaseItem?.(card.itemId);
           }}
+          onOpenAgent={() => card.agentId && onOpenAgent(card.agentId)}
         />
       ))}
     </div>

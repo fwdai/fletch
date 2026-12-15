@@ -1,6 +1,6 @@
 // InFlightRail/select.ts — the board's pulse, derived. A pure function that
-// joins state the board already holds (its rows, the runs behind them, the
-// review poll's answers) into one ordered list of what is moving right now. No
+// joins state the board already holds (its rows, the runs or agents behind them,
+// the review poll's answers) into one ordered list of what is moving right now. No
 // store, no IPC, no React, and no clock — so the join, the ordering and the
 // wording are unit-testable in isolation (select.test.ts) and the rail is a thin
 // renderer over this.
@@ -16,6 +16,7 @@
 
 import type { RoadmapItem, RoadmapItemReview, WfRun } from "@/api";
 import type { MergeGateTone } from "@/mergeGate";
+import { type Builder, buildingAgent } from "../builders";
 import { reviewGate } from "../useItemReviews";
 
 /** Which half of the pipeline an entry is in. `active` is in the build lane (not
@@ -38,15 +39,17 @@ export interface RailEntry {
    *  entry and its card's gate chip cannot read differently. */
   tone: MergeGateTone;
   /** Whether tokens are actually being spent on this row right now. Only an
-   *  `active` row with a live run is; a hold or a run that already ended is not, and the strip's count must not add it to "being built". */
+   *  `active` row with a live run or a working agent is; a hold, a run that
+   *  already ended or an agent waiting on the user is not, and the strip's count
+   *  must not add it to "being built". */
   building: boolean;
   /** The run building an `active` row, when one is recorded — the drainer flips
    *  the status a beat before the run exists, so this can be absent on a row
    *  that is legitimately active. */
   runId?: string;
-  /** When that run started (ms epoch). The elapsed span is rendered from a clock
-   *  in the component: a selector that read `Date.now()` would be untestable and
-   *  would re-derive on every tick. */
+  /** When its run started, or its agent was spawned (ms epoch). The elapsed
+   *  span is rendered from a clock in the component: a selector that read
+   *  `Date.now()` would be untestable and would re-derive on every tick. */
   startedAt?: number;
 }
 
@@ -62,6 +65,9 @@ export interface RailInput {
    *  from it has no answer yet, which reads as "in review" — never as a clean
    *  gate. */
   reviews: ReadonlyMap<string, RoadmapItemReview>;
+  /** The agents building items no workflow is named for, by agent id
+   *  (`useBuilders`). An agent absent from it reads like a run not in hand. */
+  builders?: ReadonlyMap<string, Builder>;
 }
 
 /** A run row that has stopped for good. These linger in `runsById` — `wf_list_runs`
@@ -106,6 +112,24 @@ function activeState(
   }
 }
 
+/** What an `active` row built by an agent is doing. A hold outranks the agent,
+ *  as it does a run. An agent whose PR is bound reads like a run that finished —
+ *  the drainer moves the item to review on its next tick. */
+function agentState(
+  item: RoadmapItem,
+  builder: Builder | undefined,
+): { state: string; tone: MergeGateTone; building: boolean } {
+  if (item.hold_reason) return { state: "held", tone: "attention", building: false };
+  switch (builder?.state) {
+    case "waiting":
+      return { state: "waiting on you", tone: "attention", building: false };
+    case "pr":
+      return { state: "finishing", tone: "info", building: false };
+    default:
+      return { state: "running", tone: "info", building: true };
+  }
+}
+
 /** What an `in_review` row is doing: its PR's merge gate, in the gate's own words.
  *
  *  Except when there is nothing to watch — a URL with no number is exactly what
@@ -130,7 +154,23 @@ export function buildInFlight(input: RailInput): RailEntry[] {
   const entries: { entry: RailEntry; rank: number }[] = [];
 
   for (const item of input.items) {
-    if (item.status === "active") {
+    const agentId = buildingAgent(item);
+    if (agentId) {
+      const builder = input.builders?.get(agentId);
+      entries.push({
+        rank: item.rank,
+        entry: {
+          id: item.id,
+          kind: "active",
+          code: item.code,
+          title: item.title,
+          ...agentState(item, builder),
+          // Like a run's clock: none once the PR is up, kept while it waits on the
+          // user — that time is the cost of the answer nobody has given.
+          startedAt: builder?.state === "pr" ? undefined : builder?.startedAt,
+        },
+      });
+    } else if (item.status === "active") {
       const run = item.run_id ? input.runsById.get(item.run_id) : undefined;
       entries.push({
         rank: item.rank,

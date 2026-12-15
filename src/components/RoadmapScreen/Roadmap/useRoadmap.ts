@@ -68,6 +68,7 @@ import { revealRefusal, revealTarget } from "./reveal";
 import { reviewFeedbackPrompt } from "./reviewPrompt";
 import type { Horizon } from "./types";
 import { toBoardItem } from "./types";
+import { useBuilders } from "./useBuilders";
 import { useItemReviews } from "./useItemReviews";
 import { useProjectWorkflows } from "./useProjectWorkflows";
 
@@ -533,13 +534,18 @@ export function useRoadmap(repoPath: string) {
    *  checkout to key that machinery by; see useItemReviews.ts. */
   const { reviews, refreshReview } = useItemReviews(rows);
 
-  /** The open decisions this board is waiting on the user for — holds and
-   *  wedged items, as ordered cards. Derived from state this hook already holds,
-   *  so a wedge the queue hits shows up on the next `roadmap:item-event` with no
-   *  polling of its own. The rules live in NeedsYou/select.ts. */
+  /** What the agents building the board's items are doing, by agent id — an
+   *  item no workflow is named for is built by an ordinary agent. */
+  const builders = useBuilders(onBoard);
+
+  /** The open decisions this board is waiting on the user for — holds, wedged
+   *  items and building agents that stopped, as ordered cards. Derived from
+   *  state this hook already holds, so a wedge the queue hits shows up on the
+   *  next `roadmap:item-event` with no polling of its own. The rules live in
+   *  NeedsYou/select.ts. */
   const needsYou = useMemo(
-    () => buildNeedsYou({ items: onBoard, latestEvents, projectHold }),
-    [onBoard, latestEvents, projectHold],
+    () => buildNeedsYou({ items: onBoard, latestEvents, projectHold, builders }),
+    [onBoard, latestEvents, projectHold, builders],
   );
 
   /** The rows whose position in the order can still change, in priority order —
@@ -1092,6 +1098,9 @@ export function useRoadmap(repoPath: string) {
     /** The project's live workflow runs, by run id — an item's `run_id` resolves
      *  here for the card's pearl label and the rail's run state. */
     runsById,
+    /** What the agents building items are doing, by agent id — the card's and
+     *  the rail's state for an item built without a workflow. */
+    builders,
     /** The board's open decisions, most-decidable-first — the "Needs you" strip.
      *  Empty when nothing is waiting, and the strip then renders nothing. */
     needsYou,

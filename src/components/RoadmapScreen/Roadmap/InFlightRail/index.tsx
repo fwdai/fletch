@@ -1,6 +1,6 @@
 // InFlightRail — the board's pulse: one line per item actually in motion, above
-// the horizon groups and beside the "Needs you" strip. `active` rows say which
-// run is building them and for how long; `in_review` rows say what their PR is
+// the horizon groups and beside the "Needs you" strip. `active` rows say what is
+// building them — a run or an agent — and for how long; `in_review` rows say what their PR is
 // waiting on. Level-1 answer to "what is happening right now", which the board
 // otherwise only tells you by scrolling three groups looking for pearls.
 //
@@ -81,11 +81,11 @@ export function InFlightRail({
           <span className="rm-code mono text-xs">{e.code}</span>
           <span className="rm-rail-title truncate">{e.title}</span>
           <span className={`rm-rail-s tone-${e.tone}`}>{e.state}</span>
-          {/* How long its run has been at it. Absent for a row the drainer has
-              claimed but whose run hasn't been recorded yet, and for everything
-              in review — a PR's age is not this board's clock. */}
+          {/* How long its run or agent has been at it. Absent for a row the
+              drainer has claimed but whose builder hasn't been recorded yet, and
+              for everything in review — a PR's age is not this board's clock. */}
           {e.startedAt != null && (
-            <span className="rm-rail-age mono" title="Elapsed since its run started">
+            <span className="rm-rail-age mono" title="Elapsed since it was dispatched">
               {formatAge(e.startedAt, now)}
             </span>
           )}
