@@ -349,6 +349,40 @@ describe("Sidebar work order", () => {
     expect([...(fletch?.children ?? [])].every((el) => el.matches(".agent.one-line"))).toBe(true);
   });
 
+  it("opens the details card from the keyboard, as the glyph's description", () => {
+    triage();
+    render(<Sidebar />);
+
+    const glyph = rowTitled("Open PR").querySelector<HTMLElement>("button.ag-glyph");
+    if (!glyph) throw new Error("no glyph button");
+    expect(glyph.getAttribute("aria-label")).toBe("Ready to check: details of Open PR");
+    expect(glyph.getAttribute("aria-expanded")).toBe("false");
+
+    // Tabbed to, the card opens and is what the glyph is described by.
+    fireEvent.focus(glyph);
+    const card = document.querySelector<HTMLElement>(".ag-details-pop");
+    expect(card?.getAttribute("role")).toBe("tooltip");
+    expect(glyph.getAttribute("aria-expanded")).toBe("true");
+    expect(glyph.getAttribute("aria-describedby")).toBe(card?.id);
+    expect(factsOf(card as Element)).toMatchObject({ Codename: "a2", "Pull request": "#1" });
+
+    // Escape puts it away without leaving the row; so does moving on.
+    fireEvent.keyDown(glyph, { key: "Escape" });
+    expect(document.querySelector(".ag-details-pop")).toBeNull();
+    fireEvent.blur(glyph);
+    fireEvent.focus(glyph);
+    expect(document.querySelector(".ag-details-pop")).not.toBeNull();
+    fireEvent.blur(glyph);
+    expect(document.querySelector(".ag-details-pop")).toBeNull();
+
+    // Focus a click put there does not hold the card open after the pointer leaves.
+    fireEvent.mouseEnter(glyph);
+    fireEvent.mouseDown(glyph);
+    fireEvent.focus(glyph);
+    fireEvent.mouseLeave(glyph);
+    expect(document.querySelector(".ag-details-pop")).toBeNull();
+  });
+
   it("puts one line on the row, and the rest on the glyph's details card", () => {
     triage();
     useAppStore.setState({

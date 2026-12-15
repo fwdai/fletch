@@ -31,12 +31,14 @@ export interface AgentStats {
 }
 
 /** The agent row's one details card, floated off its state glyph
- *  (`anchorRef`) on hover: everything the one-line row leaves out. Dense, in
+ *  (`anchorRef`) on hover or keyboard focus: everything the one-line row
+ *  leaves out, and the glyph's description (`id`) to assistive tech. Dense, in
  *  three parts, each fact under what it is about: the work (its state and
  *  what came of it, see `WorkPart`), the sandbox, its state and since when the
  *  workspace has run, then the agent in it and what that has used. Display
  *  only, but the pointer can move into it to select text. */
 export function AgentDetailsPopover({
+  id,
   agent,
   state,
   item,
@@ -45,6 +47,7 @@ export function AgentDetailsPopover({
   stats,
   anchorRef,
 }: {
+  id: string;
   agent: AgentRecord;
   state: WorkState;
   item?: RoadmapItem;
@@ -77,6 +80,8 @@ export function AgentDetailsPopover({
   return (
     <AnchoredPopover
       anchorRef={anchorRef}
+      id={id}
+      role="tooltip"
       className="ag-details-pop"
       // Body-level in the DOM, but still the row's child to React: a click
       // here would otherwise select the row.

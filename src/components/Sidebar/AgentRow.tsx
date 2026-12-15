@@ -1,5 +1,5 @@
 import type { KeyboardEvent, MouseEvent } from "react";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { contextPercent, resolveContextWindow } from "@/adapters/usage";
 import type { AgentRecord, AgentStatus, RoadmapItem } from "@/api";
 import { HostChip } from "@/components/HostChip";
@@ -15,7 +15,7 @@ import { useAppStore } from "@/store";
 import { formatAge, formatElapsed } from "@/util/format";
 import { useMinuteClock } from "@/util/hooks";
 import { useAgentPrs } from "@/util/prState";
-import type { WorkState } from "@/workState";
+import { WORK_STATE_LABEL, type WorkState } from "@/workState";
 import { AgentDetailsPopover, type AgentStats } from "./AgentDetailsPopover";
 import { SubagentRow } from "./SubagentRow";
 import { deriveSubagentChildren } from "./subagentChildren";
@@ -76,8 +76,15 @@ function RealRow({ agent, item, state, active, onClick }: RealRowProps) {
   const stop = useAppStore((s) => s.stop);
   const archive = useAppStore((s) => s.archive);
   const now = useMinuteClock();
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  const glyphRef = useRef<HTMLSpanElement>(null);
+  // The details card is open while the glyph is hovered or holds keyboard
+  // focus. Focus a click put there does not count: the pointer is already
+  // over the glyph, and the card would otherwise stay up after it leaves.
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const byPointer = useRef(false);
+  const detailsOpen = hovered || focused;
+  const detailsId = useId();
+  const glyphRef = useRef<HTMLButtonElement>(null);
   // Backgrounded sub-agents outlive the main turn: the agent reads `idle` while
   // they keep working, and a failure among them is otherwise invisible from
   // here. The per-agent map is selected whole (a stable reference) and the
@@ -166,19 +173,43 @@ function RealRow({ agent, item, state, active, onClick }: RealRowProps) {
         onKeyDown={(e) => activateOnKey(e, onClick)}
       >
         {/* One line: where the work stands, what it is, since when. The glyph
-            is the row's one hover target for everything else, on the details
-            card: the state and why, the ticket, codename and branch, what came
-            of it, the sandbox, the agent in it and what it has used. */}
+            is the row's one way to everything else, on the details card: the
+            state and why, the ticket, codename and branch, what came of it,
+            the sandbox, the agent in it and what it has used. A button, so
+            the card opens from the keyboard as it does on hover (Escape puts
+            it away) and is read as the glyph's description. A click on it
+            selects the row like a click anywhere else on the row. */}
         <div className="agent-row flex-center">
-          <span
+          <button
             ref={glyphRef}
+            type="button"
             className="ag-glyph has-details"
-            onMouseEnter={() => setDetailsOpen(true)}
-            onMouseLeave={() => setDetailsOpen(false)}
+            aria-label={`${WORK_STATE_LABEL[state]}: details of ${title}`}
+            aria-expanded={detailsOpen}
+            aria-describedby={detailsOpen ? detailsId : undefined}
+            onMouseEnter={() => setHovered(true)}
+            onMouseLeave={() => setHovered(false)}
+            onMouseDown={() => {
+              byPointer.current = true;
+            }}
+            onFocus={() => {
+              if (!byPointer.current) setFocused(true);
+            }}
+            onBlur={() => {
+              byPointer.current = false;
+              setFocused(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape" || !detailsOpen) return;
+              e.stopPropagation();
+              setHovered(false);
+              setFocused(false);
+            }}
           >
             <WorkGlyph state={state} />
             {detailsOpen && (
               <AgentDetailsPopover
+                id={detailsId}
                 agent={agent}
                 state={state}
                 item={item}
@@ -188,7 +219,7 @@ function RealRow({ agent, item, state, active, onClick }: RealRowProps) {
                 anchorRef={glyphRef}
               />
             )}
-          </span>
+          </button>
           <span
             className={`ag-name ag-title ${untitled ? "ag-name-draft" : ""} ${working && !awaiting ? "shimmer" : ""}`}
             // Native title, as on SubagentRow: the row truncates, and the

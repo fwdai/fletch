@@ -29,7 +29,8 @@ export interface HeldRow {
  *  decides which run of rows it is in, never where it sits there.
  *
  *  The `held` row is placed by the state it was last shown in rather than its
- *  own, so the selected row stays put until the selection leaves it. Selecting
+ *  own, so the selected row stays in its group until the selection leaves it
+ *  (rows around it still move as their own states change). Selecting
  *  a row is often what changes its state (it marks a finished turn seen), and
  *  a row that moved out from under the cursor would drop keyboard focus and
  *  make the next ↓ skip the rows it left behind. */

@@ -593,8 +593,20 @@ button.pname:focus-visible {
   transition: background 0.1s;
 }
 /* The glyph opens the row's details card, so it answers the pointer. */
-.agent-row .ag-glyph.has-details:hover {
+.agent-row button.ag-glyph {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: inherit;
+}
+.agent-row .ag-glyph.has-details:hover,
+.agent-row .ag-glyph.has-details:focus-visible {
   background: var(--hover);
+}
+.agent-row .ag-glyph.has-details:focus-visible {
+  outline: 1px solid var(--accent-line);
+  outline-offset: 1px;
 }
 /* A spawn's current step after its title: both give way, the step first. */
 .agent-row .ag-stage {
