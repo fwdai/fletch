@@ -1,14 +1,17 @@
 /* Home — the landing surface shown when nothing is selected and Mission
  * Control is off. Editorial, calm, token-driven so it tracks theme + accent. */
 
+/* Scrolls when the content outgrows the window (several projects' work rows,
+ * a short window). The content is centred by `.home-inner`'s auto margins
+ * rather than `justify-content`, which would push its top out of reach of the
+ * scroll once it overflows. */
 .home-wrap {
   position: relative;
   flex: 1;
   min-height: 0;
   flex-direction: column;
-  justify-content: center;
   padding: 64px 40px 72px;
-  overflow: hidden;
+  overflow: hidden auto;
 }
 
 /* Ambient accent glow behind the hero — the same vocabulary as onboarding,
@@ -46,7 +49,8 @@
   z-index: 1;
   width: 100%;
   max-width: 640px;
-  margin: 0 auto;
+  margin: auto;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
