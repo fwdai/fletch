@@ -8,6 +8,7 @@ import { InFlightRail } from "../InFlightRail";
 import { buildInFlight } from "../InFlightRail/select";
 import { NeedsYou } from "../NeedsYou";
 import { cardRuling, pendingDeltas, pendingElsewhere } from "../ruling";
+import type { ThreadPanel } from "../threadPanel";
 import { HORIZONS } from "../types";
 import { reviewGate } from "../useItemReviews";
 import type { RoadmapState } from "../useRoadmap";
@@ -33,12 +34,16 @@ type Editing = { item: RoadmapItem | null; horizon: Horizon };
 export function Board({
   roadmap,
   repoPath,
+  thread,
   width,
   asideRef,
   onOpenInChat,
 }: {
   roadmap: RoadmapState;
   repoPath: string;
+  /** Whether the PM thread is open beside the board — what the header's switch
+   *  shows. */
+  thread: ThreadPanel;
   /** Column width set by the splitter, or null for the default even split —
    *  which is a CSS percentage, so it stays even as the window resizes. */
   width?: number | null;
@@ -61,7 +66,7 @@ export function Board({
     revealItem,
     needsYou,
     landed,
-    loading,
+    blank,
     readOnly,
     makeProject,
     error,
@@ -146,9 +151,6 @@ export function Board({
     box.scrollTop = Math.max(0, top - box.clientHeight / 3);
   }, [focusCode]);
 
-  /** Nothing on the board at all — not even a pending proposal. */
-  const blank = !loading && items.length === 0 && ghosts.length === 0;
-
   /** The project's autoqueue dial — what an accept *does*, so the accept buttons
    *  can say it (`acceptActions`). Read from the host, and kept live by
    *  `project_settings:changed`, so a dial changed on another tab or another
@@ -184,6 +186,7 @@ export function Board({
   return (
     <aside className="rm-board" ref={asideRef} style={width == null ? undefined : { width }}>
       <BoardHeader
+        thread={thread}
         readOnly={readOnly}
         projectSettings={projectSettings}
         onNew={() => openNew("next")}

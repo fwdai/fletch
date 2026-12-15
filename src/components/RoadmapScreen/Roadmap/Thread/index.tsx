@@ -142,6 +142,8 @@ export function Thread({
         <NewChatScreen
           defaultAgentId={chats.defaultAgentId}
           starting={chats.starting}
+          // An empty board's first session is the project's start: ask for the idea.
+          placeholder={roadmap.blank ? "Describe what you want to build…" : undefined}
           onStart={(pick, firstMessage) => void start(pick, firstMessage)}
           onCancel={selected ? () => setComposing(false) : undefined}
         />

@@ -6,23 +6,25 @@ import { useAppStore } from "@/store";
 import { useGate } from "@/store/capabilities";
 import type { useProjectSettings } from "@/util/useProjectSettings";
 import { AutonomyPopover } from "../AutonomyPopover";
+import type { ThreadPanel } from "../threadPanel";
 
 /** The board's header — the PM thread's switch, the autonomy dial and "+" —
  *  and, under it on a writable board, the capture field: type a line, press
  *  Enter, and it lands in the Inbox for the PM to triage. */
 export function BoardHeader({
+  thread,
   readOnly,
   projectSettings,
   onNew,
   onCapture,
 }: {
+  thread: ThreadPanel;
   readOnly: boolean;
   projectSettings: ReturnType<typeof useProjectSettings>;
   onNew: () => void;
   /** Capture `text` into the inbox. Rejects on failure. */
   onCapture: (text: string) => Promise<unknown>;
 }) {
-  const threadOpen = useAppStore((s) => s.roadmapThreadOpen);
   const toggleThread = useAppStore((s) => s.toggleRoadmapThread);
   // A host from before the inbox drives the board but cannot land a capture:
   // the field hides rather than failing on Enter, as the phone's does.
@@ -31,10 +33,14 @@ export function BoardHeader({
   return (
     <>
       <div className="rm-board-h flex-center">
+        {/* Pinned open on an empty board: flipping the preference there would
+            change nothing on screen, so the switch says why instead. */}
         <IconButton
-          tip="Plan with PM"
-          active={threadOpen}
-          aria-pressed={threadOpen}
+          tip={thread.pinned ? "The PM stays open while the board is empty" : "Plan with PM"}
+          aria-label="Plan with PM"
+          active={thread.open}
+          aria-pressed={thread.open}
+          disabled={thread.pinned}
           onClick={toggleThread}
         >
           <Icon name="notebookPen" />

@@ -24,12 +24,15 @@ import { type AgentOption, useAgentOptions } from "./options";
 export function NewChatScreen({
   defaultAgentId,
   starting,
+  placeholder = "Describe an outcome, a complaint, a half-formed idea…",
   onStart,
   onCancel,
 }: {
   /** The Project Manager preset, when it has resolved. */
   defaultAgentId: string | undefined;
   starting: boolean;
+  /** What the composer asks for while it is ready to start a session. */
+  placeholder?: string;
   /** Spawn the chat, sending `firstMessage` as its opening turn when there is
    *  one. */
   onStart: (pick: ChatAgentPick, firstMessage?: string) => void;
@@ -203,13 +206,7 @@ export function NewChatScreen({
       <Composer
         autoFocus
         disabled={starting || !!blocked}
-        placeholder={
-          blocked
-            ? blocked
-            : starting
-              ? "Starting the session…"
-              : "Describe an outcome, a complaint, a half-formed idea…"
-        }
+        placeholder={blocked ? blocked : starting ? "Starting the session…" : placeholder}
         onSend={(text) => onStart(pick, text)}
         hint={
           <div className="rm-nc-foot iflex-center text-xs">
