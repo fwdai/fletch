@@ -8,13 +8,16 @@
 // to read, and none to open.
 
 import { useMemo } from "react";
+import type { ProjectRef } from "@/api";
 import { useRoadmapRows } from "@/roadmapRows";
 import { useAppStore } from "@/store";
 import { ProjectRow } from "./ProjectRow";
 import { summarizeWork } from "./select";
 
+const NO_PROJECTS: readonly ProjectRef[] = [];
+
 export function Work() {
-  const projects = useAppStore((s) => s.workspace?.projects) ?? [];
+  const projects = useAppStore((s) => s.workspace?.projects) ?? NO_PROJECTS;
   // One subscription for every board. The hook keys on the ids' contents, so
   // rebuilding the list each render resubscribes nothing.
   const { rows, load } = useRoadmapRows([
