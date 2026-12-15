@@ -437,6 +437,63 @@ fn a_conditional_update_applies_only_while_the_status_still_holds() {
 }
 
 #[test]
+fn an_agents_item_is_one_not_yet_done_before_one_that_is_then_the_one_stamped_last() {
+    let conn = test_conn();
+    let p = project(&conn, "p1", "fletch");
+    let stamp = |title: &str, agent: &str, status: ItemStatus| {
+        let item = create(&conn, &p, &titled(title)).unwrap();
+        update(
+            &conn,
+            &item.id,
+            &ItemPatch {
+                agent_id: Some(Some(agent.into())),
+                status: Some(status),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap()
+    };
+    assert_eq!(for_agent(&conn, "w1").unwrap(), None, "nothing stamped");
+
+    let first_done = stamp("shipped earlier", "w1", ItemStatus::Done);
+    assert_eq!(
+        for_agent(&conn, "w1").unwrap().unwrap().id,
+        first_done.id,
+        "a done item still answers when it is the only one"
+    );
+
+    let working = stamp("in hand", "w1", ItemStatus::Open);
+    stamp("shipped since", "w1", ItemStatus::Done);
+    stamp("someone else's", "w2", ItemStatus::InReview);
+    assert_eq!(
+        for_agent(&conn, "w1").unwrap().unwrap().id,
+        working.id,
+        "not yet done wins over a newer done one"
+    );
+
+    let newer = stamp("handed later", "w1", ItemStatus::InReview);
+    assert_eq!(
+        for_agent(&conn, "w1").unwrap().unwrap().id,
+        newer.id,
+        "among those not done, the one stamped last"
+    );
+
+    // Handed the older item after the newer one: the later hand-off is the
+    // one in hand, though it was created first.
+    conn.execute(
+        "UPDATE roadmap_items SET updated_at = updated_at + 60000 WHERE id = ?1",
+        [&working.id],
+    )
+    .unwrap();
+    assert_eq!(
+        for_agent(&conn, "w1").unwrap().unwrap().id,
+        working.id,
+        "hand-off order, not creation order"
+    );
+}
+
+#[test]
 fn a_routed_row_carries_its_issue_url_and_a_hand_typed_one_does_not() {
     let conn = test_conn();
     let p = project(&conn, "p1", "fletch");

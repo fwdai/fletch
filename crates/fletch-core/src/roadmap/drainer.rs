@@ -215,7 +215,9 @@ pub(crate) fn settlement_patch(outcome: &Settlement, pr: Option<&FinalizedPr>) -
     }
 }
 
-pub(crate) fn build_brief(item: &RoadmapItem, deps: &[&RoadmapItem]) -> String {
+/// The item as an agent reads it: code and title, why, and its acceptance
+/// criteria as a `Done when:` checklist.
+pub(crate) fn ticket_lines(item: &RoadmapItem) -> Vec<String> {
     let mut lines = vec![format!("{}: {}", item.code, item.title)];
     if !item.why.trim().is_empty() {
         lines.push(String::new());
@@ -226,6 +228,11 @@ pub(crate) fn build_brief(item: &RoadmapItem, deps: &[&RoadmapItem]) -> String {
         lines.push("Done when:".to_string());
         lines.extend(item.accept.iter().map(|a| format!("- [ ] {a}")));
     }
+    lines
+}
+
+pub(crate) fn build_brief(item: &RoadmapItem, deps: &[&RoadmapItem]) -> String {
+    let mut lines = ticket_lines(item);
     if !deps.is_empty() {
         lines.push(String::new());
         lines.push("Builds on work that has already landed:".to_string());
