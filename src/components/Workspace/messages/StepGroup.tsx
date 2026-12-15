@@ -41,7 +41,7 @@ import { ToolResultItem } from "./ToolResultItem";
 import { ToolRow } from "./ToolRow";
 
 /** The summary line: phrases joined by a quiet dot, the first capitalized. */
-function SummaryLine({
+export function SummaryLine({
   parts,
   note,
 }: {
@@ -69,7 +69,7 @@ function SummaryLine({
 
 /** The leading glyph: what the run is about at rest, a chevron on hover and
  *  while open. A live run's icon follows what it's doing now. */
-function StepGlyph({ icon }: { icon: IconName }) {
+export function StepGlyph({ icon }: { icon: IconName }) {
   return (
     <span className="steprun-glyph" aria-hidden>
       <Ticker k={icon} className="steprun-icon">

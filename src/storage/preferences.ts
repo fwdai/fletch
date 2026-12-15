@@ -46,6 +46,10 @@ export interface FeatureFlags {
    *  the sidebar; the quiet ones keep the manual order beneath them. Off keeps
    *  the whole list in manual order, and only then can projects be dragged. */
   sidebarActiveFirst: boolean;
+  /** Fold a finished turn's work — its steps and the prose between them —
+   *  into one line between the prompt and the agent's closing words. Off
+   *  shows every turn in full. */
+  foldTurns: boolean;
 }
 
 export const DEFAULT_FEATURES: FeatureFlags = {
@@ -55,6 +59,7 @@ export const DEFAULT_FEATURES: FeatureFlags = {
   terminal: false,
   tokenUsage: true,
   sidebarActiveFirst: true,
+  foldTurns: true,
 };
 
 export function parseFeatures(raw: string | undefined): FeatureFlags {

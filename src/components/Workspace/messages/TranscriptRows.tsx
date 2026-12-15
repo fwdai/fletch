@@ -6,7 +6,8 @@
 // identical derivation instead of a second copy of this mapping.
 //
 // The rows are the row model's (rows.ts): runs of steps gathered behind one
-// line, and what the agent says and the sub-agents it starts on the page. This
+// line, and what the agent says and the sub-agents it starts on the page; with
+// the `foldTurns` preference on, each finished turn's work behind one more. This
 // is the desktop's shell around the shared rows: it draws messages with
 // MessageItem and provides the app's background tasks, reveal requests and
 // markdown (TranscriptHost).
@@ -40,11 +41,20 @@ export function TranscriptRows({
   /** Quiet inline anchor for a just-sent first prompt with nothing back yet. */
   pending?: boolean;
 }) {
-  const { items, turnIds, turnFooters, openTurnStart, transcriptLoading } = transcript;
+  const { items, turnIds, turnFooters, openTurnStart, awaitingInput, transcriptLoading } =
+    transcript;
 
-  // Runs keep their identity across streaming deltas (see RowCache).
+  // A turn folds once it has ended. The one the agent is on — working, or
+  // paused on a question for the user — reads in full as it happens.
+  const foldTurns = useAppStore((s) => s.features.foldTurns);
+  const foldBefore = !foldTurns ? 0 : liveBusy || awaitingInput ? openTurnStart : items.length;
+
+  // Runs and folds keep their identity across streaming deltas (see RowCache).
   const cache = useRef(newRowCache());
-  const { rows, tailRunKey } = useMemo(() => buildRows(items, cache.current), [items]);
+  const { rows, tailRunKey } = useMemo(
+    () => buildRows(items, cache.current, foldBefore),
+    [items, foldBefore],
+  );
 
   const tasks = useAppStore((s) => s.backgroundTasks[agent.id]);
   const focus = useAppStore((s) => s.chatFocus);

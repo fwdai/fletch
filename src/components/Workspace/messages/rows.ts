@@ -2,17 +2,22 @@
 // run of steps (tool calls, thinking) becomes one row, a `StepRun`, whose header
 // says what the run did, and everything else is a row of its own, on the page.
 //
-// `isStep` is the only rule, the same in every turn, live or settled. What the
-// agent says and the sub-agents it starts are never collapsed, wherever they
-// sit in a turn, so nothing here has to tell an answer from narration: a turn
-// can end on a tool call, and a scheduled wake-up can add to it long after.
+// `isStep` is the rule for runs, the same in every turn, live or settled. What
+// the agent says and the sub-agents it starts are never collapsed into a run,
+// wherever they sit in a turn: a turn can end on a tool call, and a scheduled
+// wake-up can add to it long after.
+//
+// One level up, a finished turn can fold (`TurnFold`): the agent's work between
+// the prompt and its closing words — runs and the prose between them — behind
+// one line, the rows themselves unchanged inside. What `isStep` keeps out of a
+// run, a question for the user or a sub-agent, stays out of a fold too.
 //
 // Pure. Rows refer to items by index into the list, so the per-index
 // bookkeeping (live turn, turn ids, footers) carries over unchanged. A run's
 // key, though, follows its items (`itemIdentity`): it is named by the first
 // tool call in it, so the log can be rebuilt at turn end or grow a page of
 // older history at the top (the phone's "Load older messages") without a run's
-// disclosure state moving to a different run.
+// disclosure state moving to a different run. A fold is named the same way.
 
 import { APP_ACTION_PREFIX } from "@/delegation";
 import { itemIdentity, type ViewItem } from "./pair";
@@ -26,14 +31,31 @@ export interface StepRun {
   items: ViewItem[];
 }
 
-export type Row = { kind: "item"; index: number } | { kind: "steps"; run: StepRun };
+/** A finished turn's work, rendered as one collapsible row that opens to the
+ *  rows it stands in for. */
+export interface TurnFold {
+  key: string;
+  /** Index of the fold's first item. */
+  start: number;
+  items: ViewItem[];
+  /** The rows the work reads as unfolded: messages and runs of steps. */
+  rows: Row[];
+}
 
-/** Runs by key from the previous pass, reused while their items are unchanged
- *  so memoized rows skip re-rendering during streaming (the same idea as
- *  pair.ts's PairCache, one level up). */
-export type RowCache = Map<string, StepRun>;
+export type Row =
+  | { kind: "item"; index: number }
+  | { kind: "steps"; run: StepRun }
+  | { kind: "fold"; fold: TurnFold };
 
-export const newRowCache = (): RowCache => new Map();
+/** Runs and folds by key from the previous pass, reused while their items are
+ *  unchanged so memoized rows skip re-rendering during streaming (the same
+ *  idea as pair.ts's PairCache, one level up). */
+export interface RowCache {
+  runs: Map<string, StepRun>;
+  folds: Map<string, TurnFold>;
+}
+
+export const newRowCache = (): RowCache => ({ runs: new Map(), folds: new Map() });
 
 export interface TranscriptRowsModel {
   rows: Row[];
@@ -98,7 +120,9 @@ function sameItems(a: ViewItem[], b: ViewItem[]): boolean {
 
 /** The last index a row covers — where a turn footer that closes it sits. */
 export function lastIndex(row: Row): number {
-  return row.kind === "item" ? row.index : row.run.start + row.run.items.length - 1;
+  if (row.kind === "item") return row.index;
+  const span = row.kind === "steps" ? row.run : row.fold;
+  return span.start + span.items.length - 1;
 }
 
 /** A turn's closing footer: how long it ran, its settled prose (for copy), and
@@ -161,56 +185,149 @@ export function footerFor(
   return liveBusy && end >= openStart ? null : footers[end];
 }
 
-export function buildRows(items: ViewItem[], cache: RowCache): TranscriptRowsModel {
+/** The agent's work in a turn: a step, or what it said on the way. Anything
+ *  else `isStep` keeps out of a run — a question for the user, a sub-agent, a
+ *  notice — is not: it stays on the page, between the folds around it. */
+function isWork(item: ViewItem): boolean {
+  return isStep(item) || item.kind === "agent_message";
+}
+
+/** Where the closing words of the turn `[head, end)` begin: its last message,
+ *  with the messages right before it. Everything from there on stays on the
+ *  page. `end` when the agent said nothing. */
+function closingStart(items: ViewItem[], head: number, end: number): number {
+  let i = end - 1;
+  while (i > head && items[i].kind !== "agent_message") i -= 1;
+  if (i === head) return end;
+  while (i - 1 > head && items[i - 1].kind === "agent_message") i -= 1;
+  return i;
+}
+
+/** A turn `[head, end)` cut at every message the user sent in it: its prompt,
+ *  then each app action or follow-up, as `[head, end)` of its own. The agent's
+ *  reply to each is what the user read before sending the next, so each part
+ *  keeps its own closing words. */
+function exchanges(items: ViewItem[], head: number, end: number): TurnSpan[] {
+  const parts: TurnSpan[] = [{ head, end }];
+  for (let i = head + 1; i < end; i += 1) {
+    if (items[i].kind !== "user_message") continue;
+    parts[parts.length - 1].end = i;
+    parts.push({ head: i, end });
+  }
+  return parts;
+}
+
+/** What the turns ending at or before `before` fold: between each message the
+ *  user sent and the closing words that answered it, every unbroken stretch of
+ *  work, as `[start, end)`. A run of steps never crosses a stretch's edge —
+ *  both edges are items `isStep` turns away. */
+function workStretches(items: ViewItem[], before: number): [number, number][] {
+  const stretches: [number, number][] = [];
+  for (const turn of turnSpans(items)) {
+    if (turn.end > before) break;
+    for (const { head, end } of exchanges(items, turn.head, turn.end)) {
+      const close = closingStart(items, head, end);
+      let start = -1;
+      for (let i = head + 1; i <= close; i += 1) {
+        const work = i < close && isWork(items[i]);
+        if (work && start < 0) start = i;
+        if (!work && start >= 0) {
+          stretches.push([start, i]);
+          start = -1;
+        }
+      }
+    }
+  }
+  return stretches;
+}
+
+/** The rows for `items`. Turns ending at or before `foldBefore` — the
+ *  finished ones; 0 for none — fold their work: each stretch of it that reads
+ *  as more than one row, a run of steps among them, becomes one fold. A
+ *  stretch that is a lone run is one line already, and one of prose alone has
+ *  no work to stand in for. */
+export function buildRows(items: ViewItem[], cache: RowCache, foldBefore = 0): TranscriptRowsModel {
   const seen = new Set<string>();
 
-  /** A run's name: its first tool call, else its first identified item, else
+  /** A span's name: its first tool call, else its first identified item, else
    *  its position. */
-  const runKey = (start: number, end: number): string => {
+  const nameOf = (start: number, end: number): string => {
     for (let i = start; i < end; i += 1) {
       const it = items[i];
       if (it.kind === "tool_pair" || it.kind === "tool_call") {
         const id = itemIdentity(it);
-        if (id) return `s:${id}`;
+        if (id) return id;
       }
     }
     for (let i = start; i < end; i += 1) {
       const id = itemIdentity(items[i]);
-      if (id) return `s:${id}`;
+      if (id) return id;
     }
-    return `s:i:${start}`;
+    return `i:${start}`;
   };
 
-  const run = (start: number, end: number): StepRun => {
-    const key = runKey(start, end);
+  /** The cached span under `key` while it holds the same items at the same
+   *  place, else a fresh one. The same items at a new place (older history
+   *  prepended above them) get a fresh object under the same key — the key
+   *  keeps the row's state, the object carries the indices the footers and
+   *  the live turn are placed by. */
+  const keep = <T extends StepRun | TurnFold>(
+    map: Map<string, T>,
+    key: string,
+    start: number,
+    end: number,
+    make: (slice: ViewItem[]) => T,
+  ): T => {
     seen.add(key);
     const slice = items.slice(start, end);
-    // Same key and items at the same place: the object is reused. The same
-    // items at a new place (older history prepended above them) get a fresh
-    // object under the same key — the key keeps the row's state, the object
-    // carries the indices the footers and the live turn are placed by.
-    const cached = cache.get(key);
+    const cached = map.get(key);
     if (cached && cached.start === start && sameItems(cached.items, slice)) return cached;
-    const fresh: StepRun = { key, start, items: slice };
-    cache.set(key, fresh);
+    const fresh = make(slice);
+    map.set(key, fresh);
     return fresh;
   };
 
-  const rows: Row[] = [];
-  let i = 0;
-  while (i < items.length) {
-    if (!isStep(items[i])) {
-      rows.push({ kind: "item", index: i });
-      i += 1;
-      continue;
+  /** Rows for `[from, to)`, onto `out`: each run of steps one row, anything
+   *  else its own. */
+  const flat = (from: number, to: number, out: Row[]): Row[] => {
+    let i = from;
+    while (i < to) {
+      if (!isStep(items[i])) {
+        out.push({ kind: "item", index: i });
+        i += 1;
+        continue;
+      }
+      const start = i;
+      while (i < to && isStep(items[i])) i += 1;
+      const key = `s:${nameOf(start, i)}`;
+      const run = keep(cache.runs, key, start, i, (slice) => ({ key, start, items: slice }));
+      out.push({ kind: "steps", run });
     }
-    let j = i + 1;
-    while (j < items.length && isStep(items[j])) j += 1;
-    rows.push({ kind: "steps", run: run(i, j) });
-    i = j;
-  }
+    return out;
+  };
 
-  for (const key of cache.keys()) if (!seen.has(key)) cache.delete(key);
+  const rows: Row[] = [];
+  let next = 0;
+  for (const [start, end] of foldBefore > 0 ? workStretches(items, foldBefore) : []) {
+    flat(next, start, rows);
+    const inner = flat(start, end, []);
+    if (inner.length > 1 && inner.some((r) => r.kind === "steps")) {
+      const key = `f:${nameOf(start, end)}`;
+      const fold = keep(cache.folds, key, start, end, (slice) => ({
+        key,
+        start,
+        items: slice,
+        rows: inner,
+      }));
+      rows.push({ kind: "fold", fold });
+    } else rows.push(...inner);
+    next = end;
+  }
+  flat(next, items.length, rows);
+
+  for (const map of [cache.runs, cache.folds]) {
+    for (const key of map.keys()) if (!seen.has(key)) map.delete(key);
+  }
 
   let tailRunKey: string | null = null;
   for (let r = rows.length - 1; r >= 0; r -= 1) {
