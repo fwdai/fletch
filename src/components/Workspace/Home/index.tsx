@@ -6,16 +6,19 @@ import { useGate, useHostEntry } from "@/store/capabilities";
 import { useShortcutKeys } from "@/util/shortcuts";
 import { ActionCard } from "./ActionCard";
 import { greeting } from "./greeting";
+import { Work } from "./Work";
 
 /** Home — the center pane when no agent, run, or draft is selected and Mission
  *  Control is turned off (Developer setting). A calm landing surface that puts
  *  the next real action one click away and adapts to where the user is: a
  *  first-timer with no projects is pointed at adding one; a returning user gets
- *  a greeting and a New-agent hero. Every action here maps to a live store
+ *  a greeting, a New-agent hero, and — where the host drives a roadmap — what
+ *  each project has in its pipeline. Every action here maps to a live store
  *  action — nothing decorative. */
 export function Home() {
   const workspace = useAppStore((s) => s.workspace);
   const createDraft = useAppStore((s) => s.createDraft);
+  const openRoadmap = useAppStore((s) => s.openRoadmap);
   const addWorkspaceRepo = useAppStore((s) => s.addWorkspaceRepo);
   const setLastRepoPath = useAppStore((s) => s.setLastRepoPath);
   const lastRepoPath = useAppStore((s) => s.lastRepoPath);
@@ -27,6 +30,7 @@ export function Home() {
 
   const [adding, setAdding] = useState(false);
   const openProjectGate = useGate("openProject");
+  const roadmapGate = useGate("roadmap");
   const keys = {
     newAgent: useShortcutKeys("newAgent"),
     palette: useShortcutKeys("palette"),
@@ -52,6 +56,9 @@ export function Home() {
   const targetRepo =
     recent ?? liveAgents.find((a) => a.id === selectedAgentId)?.repos[0]?.repo_path ?? repos[0];
   const targetName = projects.find((p) => p.path === targetRepo)?.name;
+  // The boards are where the PM lives and what the work section opens, so
+  // neither is offered on a host that can't open one.
+  const showBoards = hasProjects && roadmapGate === null;
 
   const newAgent = () => {
     if (!targetRepo) return;
@@ -140,6 +147,18 @@ export function Home() {
             )}
 
             <div className="home-grid">
+              {showBoards && targetRepo && (
+                <ActionCard
+                  icon="map"
+                  title="Plan with the PM"
+                  sub={
+                    targetName
+                      ? `Shape the roadmap for ${targetName}`
+                      : "Shape the project's roadmap"
+                  }
+                  onClick={() => openRoadmap(targetRepo, "board")}
+                />
+              )}
               {hasProjects && !openProjectGate && (
                 <ActionCard
                   icon="folder"
@@ -165,6 +184,8 @@ export function Home() {
               />
             </div>
           </div>
+
+          {showBoards && <Work />}
 
           {hasProjects && (
             <div className="home-tips flex-center">

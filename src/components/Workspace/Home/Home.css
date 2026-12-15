@@ -237,6 +237,32 @@
   line-height: var(--lh-none);
 }
 
+/* ---- Work across projects ---- */
+
+/* One compact card per project with something in its pipeline. The rows take
+ * `.home-card`'s surface and hover, and the board header's `.stat-row`
+ * (Stats.css) for the counts; the label is the hero's eyebrow. */
+.home-work {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  margin-top: 28px;
+}
+
+.home-card.home-work-row {
+  gap: 11px;
+  padding: 10px 14px;
+}
+
+.home-work-name {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-base);
+  font-weight: 500;
+  color: var(--fg-0);
+}
+
 /* ---- Shortcut footer ---- */
 
 .home-tips {
