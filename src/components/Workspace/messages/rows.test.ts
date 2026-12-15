@@ -3,7 +3,15 @@ import { claudeAdapter } from "@/adapters/claude/index";
 import { APP_ACTION_PREFIX } from "@/delegation";
 import type { ChatItem } from "@/store";
 import { type ViewItem, visibleItems } from "./pair";
-import { buildRows, footerFor, newRowCache, type Row, turnFooters, turnSpans } from "./rows";
+import {
+  buildRows,
+  closingWords,
+  footerFor,
+  newRowCache,
+  type Row,
+  turnFooters,
+  turnSpans,
+} from "./rows";
 import { liveActivity, summarizeSteps, summaryParts } from "./steps";
 
 let seq = 0;
@@ -325,6 +333,20 @@ describe("buildRows folding finished turns", () => {
     const id = (items[2] as { call: { id: string } }).call.id;
     expect(key(items)).toEqual([`f:tp:${id}`]);
     expect(key([...older, ...items])).toEqual([`f:tp:${id}`]);
+  });
+});
+
+describe("closingWords", () => {
+  // The words a folded turn leaves on the page under its work line.
+  it("is what the turn closed on: its last message and the ones right before it", () => {
+    const items = [user("one"), say("looking"), read("/a"), say("done"), say("anything else?")];
+    expect(closingWords(items, { head: 0, end: items.length })).toBe("done\n\nanything else?");
+  });
+
+  it("skips a message still streaming, and is empty when the agent said nothing", () => {
+    const streaming: ViewItem = { kind: "agent_message", text: "writ", streaming: true };
+    expect(closingWords([user(), read("/a"), streaming], { head: 0, end: 3 })).toBe("");
+    expect(closingWords([user(), read("/a")], { head: 0, end: 2 })).toBe("");
   });
 });
 

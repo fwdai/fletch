@@ -19,7 +19,15 @@ import { useAppStore } from "@/store";
 import { useGate } from "@/store/capabilities";
 import { TicketCard } from "./TicketCard";
 
-export function RoadmapChip({ item }: { item: RoadmapItem }) {
+export function RoadmapChip({
+  item,
+  compact = false,
+}: {
+  item: RoadmapItem;
+  /** The code alone, for a surface whose own title already says the item's
+   *  (the work page); the card still names it in full. */
+  compact?: boolean;
+}) {
   // The project screen is keyed by a repo path, so the jump needs the project's
   // primary repo — the first pinned repo that maps to it, which is exactly what
   // the sidebar's project group is keyed on.
@@ -46,7 +54,7 @@ export function RoadmapChip({ item }: { item: RoadmapItem }) {
     <>
       <Icon name="map" size={11} />
       <span className="mono">{item.code}</span>
-      <span className="truncate">{item.title}</span>
+      {!compact && <span className="truncate">{item.title}</span>}
     </>
   );
   // Nowhere to go in three cases, and the item is still worth naming in each.

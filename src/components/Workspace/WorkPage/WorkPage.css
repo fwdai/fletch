@@ -1,0 +1,344 @@
+/* The work page (WorkPage): one column — title, decision card, outcome,
+   doors — scrolling between the workspace header and the composer. */
+.wp-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 44px 20px 32px;
+}
+.wp-col {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+}
+/* The composer sits on the page's column. */
+.work-page .composer-stack {
+  max-width: 720px;
+}
+
+/* ── The state, at the header's right ─────────────────────────────────────
+   A glyph and the label in the state's colour: green while working, an open
+   PR's blue, a merged one's purple, `--att` for the user's move. */
+.work-state {
+  --ws-tone: var(--fg-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  margin-right: 6px;
+  font: 11px var(--font-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--ws-tone);
+}
+.work-state.s-needs-you {
+  --ws-tone: var(--att);
+}
+.work-state.s-working {
+  --ws-tone: var(--success);
+}
+.work-state.s-ready {
+  --ws-tone: var(--info);
+}
+.work-state.s-shipped {
+  --ws-tone: var(--merged);
+}
+.work-state-glyph {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+.work-state-glyph i {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--fg-3);
+}
+.s-needs-you .work-state-glyph i {
+  border: 0;
+  background: var(--ws-tone);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ws-tone), transparent 82%);
+}
+.s-working .work-state-glyph i {
+  width: 9px;
+  height: 9px;
+  border-color: var(--ws-tone);
+  border-right-color: transparent;
+}
+.s-ready .work-state-glyph i {
+  width: 9px;
+  height: 9px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--ws-tone);
+  transform: rotate(45deg);
+}
+.s-shipped .work-state-glyph i {
+  border: 0;
+  background: var(--ws-tone);
+}
+
+/* ── Title and why ─────────────────────────────────────────────────────── */
+/* The app's serif, upright: a title, where `.serif` is an aside. */
+.wp-h1 {
+  margin: 0 0 8px;
+  font-family: var(--font-serif);
+  font-size: 30px;
+  font-weight: 400;
+  line-height: var(--lh-tight);
+  letter-spacing: -0.005em;
+  color: var(--fg-0);
+  text-wrap: pretty;
+}
+.wp-why {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  max-width: 680px;
+  margin: 0 0 18px;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--fg-1);
+  white-space: pre-line;
+}
+
+/* ── The decision card ─────────────────────────────────────────────────── */
+.wp-decision {
+  margin-bottom: 22px;
+  padding: 18px 20px;
+  border: 1px solid var(--bd);
+  border-radius: 12px;
+  background: var(--bg-2);
+}
+.wp-decision.s-ready {
+  border-color: color-mix(in oklch, var(--info), transparent 65%);
+}
+.wp-decision.s-needs-you {
+  border-color: var(--accent-line);
+  background: linear-gradient(0deg, var(--accent-soft), var(--accent-soft)), var(--bg-2);
+}
+
+/* The five stages: ticked behind, ringed now, quiet ahead. */
+.wp-stages {
+  --st-tone: var(--fg-2);
+  display: flex;
+  align-items: center;
+}
+.wp-stages:not(:last-child) {
+  margin-bottom: 16px;
+}
+.wp-stages.s-needs-you {
+  --st-tone: var(--att);
+}
+.wp-stages.s-working {
+  --st-tone: var(--success);
+}
+.wp-stages.s-ready {
+  --st-tone: var(--info);
+}
+.wp-stages.s-shipped {
+  --st-tone: var(--merged);
+}
+.wp-stage {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  font-size: var(--fs-sm);
+  color: var(--fg-3);
+}
+.wp-stage-dot {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid var(--fg-3);
+}
+.wp-stage.done {
+  color: var(--fg-1);
+}
+.wp-stage.done .wp-stage-dot {
+  border-color: var(--fg-2);
+  background: var(--fg-2);
+  color: var(--bg-1);
+}
+.wp-stage.cur {
+  color: var(--fg-0);
+  font-weight: 500;
+}
+.wp-stage.cur .wp-stage-dot {
+  border-color: var(--st-tone);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--st-tone), transparent 80%);
+}
+.wp-stage-ln {
+  flex: 1;
+  min-width: 24px;
+  height: 1px;
+  margin: 0 10px;
+  background: var(--bd);
+}
+.wp-stage-ln.done {
+  background: var(--fg-3);
+}
+
+/* Where it stands, and the one action. */
+.wp-say-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 18px;
+  align-items: center;
+}
+.wp-say {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--fg-0);
+}
+.wp-say > span {
+  color: var(--fg-1);
+}
+.wp-say > .m-attention {
+  color: var(--rg-tone);
+}
+.wp-act {
+  grid-column: 2;
+}
+
+/* A running turn: what it is doing, for how long, and Stop. */
+.wp-live {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: 13px var(--font-mono);
+  color: var(--fg-1);
+}
+.wp-live-dots {
+  color: var(--success);
+}
+.wp-live-label {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.wp-live-label .steprun-live {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wp-live-sep,
+.wp-live .turn-clock {
+  color: var(--fg-3);
+}
+.wp-live-stop {
+  margin-left: auto;
+}
+
+/* The question is the card: the conversation's question card, laid flat on
+   it, its prompt in the page's serif. */
+.wp-decision .m-q {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  overflow: visible;
+}
+.wp-decision .m-q::before {
+  display: none;
+}
+.wp-decision .q-prompt {
+  font-family: var(--font-serif);
+  font-size: 19px;
+  line-height: 1.4;
+}
+
+/* ── The outcome ───────────────────────────────────────────────────────── */
+.wp-outcome {
+  margin-bottom: 20px;
+}
+.wp-outcome-text {
+  max-height: calc(4 * 1.6em);
+  overflow: hidden;
+  margin-bottom: 0;
+  font-size: var(--fs-base);
+  line-height: 1.6;
+  color: var(--fg-1);
+}
+.wp-outcome-text.is-all {
+  max-height: none;
+}
+.wp-outcome-more {
+  margin-top: 4px;
+}
+
+/* ── The doors ─────────────────────────────────────────────────────────── */
+.wp-doors {
+  margin-bottom: 20px;
+  border: 1px solid var(--bd-soft);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.wp-doors > * + * {
+  border-top: 1px solid var(--bd-soft);
+}
+.wp-door.is-open {
+  background: var(--bg-2);
+}
+.wp-door-line {
+  display: grid;
+  grid-template-columns: 22px 118px 1fr 16px;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  height: 38px;
+  padding: 0 14px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg-0);
+  text-align: left;
+}
+button.wp-door-line:not(:disabled) {
+  cursor: pointer;
+}
+button.wp-door-line:not(:disabled):hover,
+button.wp-door-line:focus-visible {
+  background: var(--hover);
+}
+.wp-door-icon {
+  color: var(--fg-2);
+}
+.wp-door-sum {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 12px var(--font-mono);
+  color: var(--fg-2);
+}
+.wp-door-line.m-attention .wp-door-sum {
+  color: var(--rg-tone);
+}
+.wp-door-go {
+  color: var(--fg-3);
+}
+button.wp-door-line:disabled .wp-door-go {
+  visibility: hidden;
+}
+.wp-door-body {
+  padding: 2px 14px 4px 46px;
+}
+/* The conversation, opened under its line: the chat's own log, find bar and
+   navigator, in a box of its own height that scrolls like the chat does. */
+.wp-talk {
+  height: min(70vh, 720px);
+  border-top: 1px solid var(--bd-soft);
+  background: var(--bg-1);
+}

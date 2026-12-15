@@ -203,6 +203,17 @@ function closingStart(items: ViewItem[], head: number, end: number): number {
   return i;
 }
 
+/** What the agent closed the turn `span` with — its closing words, as a
+ *  folded turn leaves them on the page — joined; "" when it said nothing. */
+export function closingWords(items: ViewItem[], { head, end }: TurnSpan): string {
+  const texts: string[] = [];
+  for (let i = closingStart(items, head, end); i < end; i += 1) {
+    const it = items[i];
+    if (it.kind === "agent_message" && !it.streaming && it.text) texts.push(it.text);
+  }
+  return texts.join("\n\n");
+}
+
 /** A turn `[head, end)` cut at every message the user sent in it: its prompt,
  *  then each app action or follow-up, as `[head, end)` of its own. The agent's
  *  reply to each is what the user read before sending the next, so each part

@@ -125,11 +125,12 @@ export const hydrateSettings = async (engine: Engine, set: AppSet) => {
       model: newDraftModel,
       customAgentId: newDraftCustomAgentId,
     } = parseNewDraftSelection(s.newDraftSelection);
+    const features = parseFeatures(s.features);
     set({
       theme: (s.theme as ThemeMode) || "dark",
       codeTheme: s.codeTheme || "quorum",
       accent: s.accent || "copper",
-      features: parseFeatures(s.features),
+      features,
       // Opt-out chime: only an explicit "false" mutes it.
       soundEnabled: s.soundEnabled !== "false",
       // Opt-out native notifications: only an explicit "false" disables them.
@@ -164,7 +165,11 @@ export const hydrateSettings = async (engine: Engine, set: AppSet) => {
       onboardingOpen: s.onboardingComplete !== "true",
       // Panel layout — restore the user's last splitter widths and collapse state.
       leftCollapsed: s.leftCollapsed === "true",
-      rightCollapsed: s.rightCollapsed === "true",
+      // The right rail, until the user has shown or hidden it once (the toggle
+      // persists either way): open beside a chat, shut beside the work page,
+      // whose doors open it on the tab they are about.
+      rightCollapsed:
+        s.rightCollapsed === undefined ? features.workPage : s.rightCollapsed === "true",
       leftWidth: parsePaneWidth(s.leftWidth, DEFAULT_LEFT_WIDTH),
       rightWidth: parsePaneWidth(s.rightWidth, DEFAULT_RIGHT_WIDTH),
       // Absent until the Roadmap splitter is dragged for the first time; null

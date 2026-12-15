@@ -50,6 +50,10 @@ export interface FeatureFlags {
    *  into one line between the prompt and the agent's closing words. Off
    *  shows every turn in full. */
   foldTurns: boolean;
+  /** A workspace opens on its work: what was asked, where it stands, the one
+   *  decision, and a line for each thing behind it (the changes, the checks,
+   *  the conversation). Off opens on the conversation, as a chat. */
+  workPage: boolean;
 }
 
 export const DEFAULT_FEATURES: FeatureFlags = {
@@ -60,6 +64,7 @@ export const DEFAULT_FEATURES: FeatureFlags = {
   tokenUsage: true,
   sidebarActiveFirst: true,
   foldTurns: true,
+  workPage: true,
 };
 
 export function parseFeatures(raw: string | undefined): FeatureFlags {

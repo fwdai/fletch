@@ -58,7 +58,7 @@ function useTranscriptItems(agent: AgentRecord, enabled: boolean): ViewItem[] {
 /** The agent's tour, reloaded each time it writes one. Undefined until the
  *  first load settles; null when it has none — or when the host can't say (a
  *  rejected `getTour`, e.g. a host without the command), which reads the same. */
-function useTour(agentId: string): Tour | null | undefined {
+export function useTour(agentId: string): Tour | null | undefined {
   const { api, events } = useEngine();
   const [loaded, setLoaded] = useState<{ agentId: string; tour: Tour | null } | null>(null);
 

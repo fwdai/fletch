@@ -38,6 +38,11 @@ const CONVERSATION: FeatureItem[] = [
     title: "Fold finished turns",
     sub: "Show the agent's work in a finished turn as one line above its reply.",
   },
+  {
+    key: "workPage",
+    title: "Work page",
+    sub: "Open a workspace on its work and next step, with the conversation one click away.",
+  },
 ];
 
 /** One toggle row per feature flag. */
@@ -53,9 +58,9 @@ function FeatureRows({ items }: { items: FeatureItem[] }) {
 
 /** Settings › Interface › Layout: what appears where around an agent — the
  *  right-rail panels, the header's context badge, the sidebar's extras, and
- *  how much of a finished turn the conversation shows. Group labels and order
- *  match the quick-settings popover so the same toggle reads the same on both;
- *  Conversation is the pane's alone. */
+ *  how a workspace opens and how much of a finished turn its conversation
+ *  shows. Group labels and order match the quick-settings popover so the same
+ *  toggle reads the same on both; Conversation is the pane's alone. */
 export function LayoutPane() {
   return (
     <div className="set-pane">

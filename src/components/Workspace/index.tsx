@@ -4,6 +4,7 @@ import { Icon } from "@/components/Icon";
 import { PanelToggle } from "@/components/PanelToggle";
 import { Button } from "@/components/ui/Button";
 import { providerLabel } from "@/data/providers";
+import { useItemsByAgent } from "@/roadmapRows";
 import { EMPTY_AGENTS, useAppStore } from "@/store";
 import { connectionLabel, useHostEntry } from "@/store/capabilities";
 import { RunView } from "@/workflows/run/RunView";
@@ -11,10 +12,12 @@ import { ChatView } from "./ChatView";
 import { EmptyWorkspace } from "./EmptyWorkspace";
 import { Home } from "./Home";
 import { SubagentThreadView } from "./SubagentThread";
+import { WorkPage } from "./WorkPage";
+import { opensOnWork } from "./WorkPage/select";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 
 /** Center pane orchestrator. Decides whether to show: a draft empty
- *  state, the chat view, or a fallback placeholder. */
+ *  state, an agent's workspace, or a fallback placeholder. */
 export function Workspace() {
   const workspace = useAppStore((s) => s.workspace);
   const environment = useHostEntry();
@@ -77,11 +80,29 @@ export function Workspace() {
     );
   }
 
-  return (
-    <div className="pane center fade-in" key={agent.id}>
-      <WorkspaceHeader agent={agent} />
+  const onSidebar = agents.some((a) => a.id === agent.id);
+  return <AgentPane agent={agent} onSidebar={onSidebar} key={agent.id} />;
+}
+
+/** One agent's workspace: its work page (WorkPage), or with that turned off —
+ *  and for a chat no sidebar row stands for — its header, the banners and the
+ *  conversation under them. */
+function AgentPane({ agent, onSidebar }: { agent: AgentRecord; onSidebar: boolean }) {
+  // The roadmap item the agent is working, if one names it: a live board
+  // subscription, held once here for the header's chip and the page's title.
+  const item = useItemsByAgent([agent.project_id]).get(agent.id) ?? null;
+  const workPage = useAppStore((s) => s.features.workPage) && opensOnWork(agent, onSidebar);
+  const banners = (
+    <>
       {agent.status === "error" && <CrashBanner agent={agent} />}
       <SyncHealthBanner agentId={agent.id} />
+    </>
+  );
+  if (workPage) return <WorkPage agent={agent} item={item} banners={banners} />;
+  return (
+    <div className="pane center fade-in">
+      <WorkspaceHeader agent={agent} item={item} />
+      {banners}
       <ChatView agent={agent} />
     </div>
   );

@@ -199,10 +199,11 @@ export function readsBoards(host: EnvironmentEntry): boolean {
 }
 
 /** [`itemsByAgent`] over the boards of `projectIds`, live — for a surface that
- *  holds agents and names the ticket each is working: the workspace header, a
- *  sidebar project group. Ids may repeat and come in any order (they are
- *  usually the agents' own), and the subscription keys on the set. A host that
- *  cannot be read ([`readsBoards`]) is never asked. */
+ *  holds agents and names the ticket each is working: an agent's workspace
+ *  (its header and work page share one), a sidebar project group. Ids may
+ *  repeat and come in any order (they are usually the agents' own), and the
+ *  subscription keys on the set. A host that cannot be read ([`readsBoards`])
+ *  is never asked. */
 export function useItemsByAgent(projectIds: readonly string[]): ReadonlyMap<string, RoadmapItem> {
   const readable = readsBoards(useHostEntry());
   const { rows } = useRoadmapRows(readable ? [...new Set(projectIds)].sort() : []);

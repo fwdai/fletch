@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 import type { RoadmapItem } from "@/api";
 import { AnchoredPopover } from "@/components/ui";
+import { TicketBrief } from "./TicketBrief";
 
 /** How many acceptance criteria the card lists before it counts the rest. */
 const ACCEPT_SHOWN = 5;
@@ -27,14 +28,7 @@ export function TicketCard({
       <div className="rm-chip-card-h text-sm">
         <span className="mono">{item.code}</span> {item.title}
       </div>
-      {item.why && <p className="rm-why text-sm">{item.why}</p>}
-      {accept.length > 0 && (
-        <ul className="rm-accept text-sm">
-          {accept.map((a) => (
-            <li key={a}>{a}</li>
-          ))}
-        </ul>
-      )}
+      <TicketBrief why={item.why} accept={accept} />
       {more > 0 && <div className="rm-chip-card-more text-xs">+{more} more on the board</div>}
     </AnchoredPopover>
   );
