@@ -14,6 +14,8 @@ import { RunRow } from "@/workflows/run/RunRow";
 import { AgentRow } from "./AgentRow";
 import { foldAgents } from "./foldAgents";
 import { rowHost, type SidebarRow } from "./hostGroups";
+import { useWorkSections } from "./useWorkSections";
+import { WorkSection } from "./WorkSection";
 
 interface Props {
   /** Project display name. */
@@ -95,7 +97,17 @@ export function ProjectGroup({
   // paired host's agent in This Mac's project) is stamped on that host's board,
   // which this one does not read, so it keeps its own title.
   const onGroupHostRow = (a: AgentRecord) => hostOfRow(a) === groupHost;
-  const itemOf = useItemsByAgent(agents.filter(onGroupHostRow).map((a) => a.project_id));
+  const itemsByAgent = useItemsByAgent(agents.filter(onGroupHostRow).map((a) => a.project_id));
+  const itemOf = (a: AgentRecord) => (onGroupHostRow(a) ? itemsByAgent.get(a.id) : undefined);
+
+  // What needs the user, what is working and what is ready to check are listed
+  // first, each under its label; the rest keep the list's order below them,
+  // under the fold.
+  const { sections, rest } = useWorkSections(agents, {
+    hostOf: hostOfRow,
+    itemOf,
+    selected: selectedAgent,
+  });
 
   const count = agents.length + drafts.length + runs.length;
   // A project with nothing in it has nothing to fold: it draws as one quiet
@@ -109,19 +121,20 @@ export function ProjectGroup({
     runs.some((r) => isOnScreen(r, selection.runId));
 
   // "Show N older" unfolds the group until it is folded again; the choice is
-  // per group and per mount, so a fresh launch starts tidy. The rows above the
+  // per group and per mount, so a fresh launch starts tidy. The fold is over
+  // the rest only: a row in a section is never folded away. The rows above the
   // fold keep their places either way: the older ones are revealed BELOW the
   // fold row, never re-interleaved by date, so a pinned (selected / running)
   // row that predates some hidden ones doesn't watch them jump in above it.
   const [unfolded, setUnfolded] = useState(false);
   const { shown, hidden } = useMemo(() => {
-    if (!fold) return { shown: agents, hidden: [] };
+    if (!fold) return { shown: rest, hidden: [] };
     // `activity` is This Mac's turns, by agent id: it says nothing about a
     // paired host's workspace of the same id.
     const turnAt = (a: AgentRecord) =>
       rowHost({ hostOf }, a) === LOCAL_ENVIRONMENT_ID ? activity[a.id] : undefined;
-    return foldAgents(agents, { now, selected: selectedAgent, turnAt });
-  }, [fold, agents, selectedAgent, activity, hostOf, now]);
+    return foldAgents(rest, { now, selected: selectedAgent, turnAt });
+  }, [fold, rest, selectedAgent, activity, hostOf, now]);
   const foldable = hidden.length > 0;
 
   const dropClass = dropIndicator ? `drop-${dropIndicator}` : "";
@@ -151,7 +164,7 @@ export function ProjectGroup({
         <AgentRow
           kind="real"
           agent={a}
-          item={onGroupHostRow(a) ? itemOf.get(a.id) : undefined}
+          item={itemOf(a)}
           active={isOnScreen(a, selection.agentId)}
           onClick={() => onHost(hostId, (s) => s.selectAgent(a.id))}
         />
@@ -251,6 +264,11 @@ export function ProjectGroup({
             </EngineScope>
           );
         })}
+        {sections.map((s) => (
+          <WorkSection key={s.state} state={s.state} count={s.agents.length}>
+            {s.agents.map(agentRow)}
+          </WorkSection>
+        ))}
         {shown.map(agentRow)}
         {unfolded && hidden.map(agentRow)}
         {/* The toggle closes the list either way: "N older" under the recent

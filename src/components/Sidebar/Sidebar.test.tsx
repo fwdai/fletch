@@ -3,6 +3,8 @@
 // paired host that runs in one of them, the projects only a paired host has
 // after them, a chip on every row that runs on a paired host and on nothing
 // else, and one selection for the window that puts its row's host on screen.
+// Within a project, the workspaces by where their work stands, in the order
+// the arrow keys step through them.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -44,6 +46,10 @@ const agent = (id: string, project_id: string, repo: string, task: string, creat
     status: "idle",
     created_at,
   }) as AgentRecord;
+
+/** `a` with a pull request bound to its checkout, in `pr_state`. */
+const withPr = (a: AgentRecord, pr_state: string) =>
+  ({ ...a, repos: [{ ...a.repos[0], pr_number: 1, pr_state }] }) as AgentRecord;
 
 /** Recent enough that no row folds away behind "N older". */
 const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
@@ -101,6 +107,10 @@ const rowTitled = (title: string) => {
   if (!row) throw new Error(`no row ${title}`);
   return row;
 };
+const titles = () => rows().map((r) => r.querySelector(".ag-title")?.textContent);
+/** The label of the work-state section a row is in, or null for the rest. */
+const sectionOf = (row: Element) =>
+  row.closest(".agents-sec")?.querySelector(".agents-sec-h")?.firstChild?.textContent ?? null;
 const groupLabels = () =>
   [...document.querySelectorAll(".proj .pname")].map((el) => el.textContent);
 const chipOf = (el: Element) => el.querySelector(".host-chip")?.textContent ?? null;
@@ -149,13 +159,15 @@ describe("Sidebar", () => {
     hostStore("studio").setState({ turnStartedAt: { etna: Date.now() } });
     render(<Sidebar />);
 
-    const row = rowTitled("Atlas work");
+    let row = rowTitled("Atlas work");
     expect(row.querySelector(".ag-rail.run")).not.toBeNull();
     expect(row.querySelector(".ag-loader")).not.toBeNull();
     expect(row.querySelector("[aria-label='Stop']")).not.toBeNull();
     expect(row.querySelector("[aria-label='Archive']")).toBeNull();
 
+    // The row leaves the Working section for the rest: a new element.
     act(() => hostStore("studio").setState({ turnStartedAt: {} }));
+    row = rowTitled("Atlas work");
     expect(row.querySelector(".ag-rail.idle")).not.toBeNull();
     expect(row.querySelector(".ag-loader")).toBeNull();
     expect(row.querySelector("[aria-label='Archive']")).not.toBeNull();
@@ -253,7 +265,9 @@ describe("Sidebar", () => {
       expect(row.querySelector(".ag-title")?.textContent).toBe(name);
       expect(row.querySelector(".ag-title")?.classList).toContain("ag-name-draft");
     }
-    // The order is the sidebar's own, newest first.
+    // The queue is building the item with it and its turn is over, so it is
+    // the user's move; the other rows keep the sidebar's order, newest first.
+    expect(sectionOf(bound as Element)).toBe("Needs you");
     const fletch = document.querySelector(".proj[data-repo-path='/w/fletch']");
     const titles = [...(fletch?.querySelectorAll(".ag-title") ?? [])].map((el) => el.textContent);
     expect(titles).toEqual(["FLT-7Show the ticket in the workspace", "Theirs", "Ad hoc"]);
@@ -270,5 +284,126 @@ describe("Sidebar", () => {
     expect(chip?.getAttribute("data-tip")).toBe("Runs on Studio · offline");
     expect(chip?.classList).toContain("inactive");
     expect(chip?.querySelector(".env-dot")?.getAttribute("data-state")).toBe("inactive");
+  });
+});
+
+describe("Sidebar sections", () => {
+  /** `fletch` with a workspace in every state, newest first, and `relay` with
+   *  one idle one. */
+  function triage() {
+    useAppStore.setState({
+      workspace: workspace(
+        [project("/w/fletch", "p1"), project("/w/relay", "p2")],
+        [
+          agent("a1", "p1", "/w/fletch", "Fresh", minutesAgo(1)),
+          withPr(agent("a2", "p1", "/w/fletch", "Open PR", minutesAgo(2)), "open"),
+          agent("a3", "p1", "/w/fletch", "Finished", minutesAgo(3)),
+          { ...agent("a4", "p1", "/w/fletch", "Busy", minutesAgo(4)), status: "running" },
+          withPr(agent("a5", "p1", "/w/fletch", "Landed", minutesAgo(5)), "merged"),
+          agent("a6", "p2", "/w/relay", "Quiet", minutesAgo(6)),
+        ],
+      ),
+      unseenResults: { a3: true },
+    });
+  }
+
+  const press = (key: string) => fireEvent.keyDown(document.activeElement as HTMLElement, { key });
+  const selected = () => useAppStore.getState().selectedAgentId;
+
+  it("lists what needs the user, what is working and what is ready first, each under its label", () => {
+    triage();
+    render(<Sidebar />);
+
+    expect(titles()).toEqual(["Finished", "Busy", "Open PR", "Fresh", "Landed", "Quiet"]);
+    expect([...document.querySelectorAll(".agents-sec-h")].map((h) => h.textContent)).toEqual([
+      "Needs you1",
+      "Working1",
+      "Ready to check1",
+    ]);
+    // Shipped and idle are the unlabelled rest, in the list's order.
+    expect(sectionOf(rowTitled("Fresh"))).toBeNull();
+    expect(sectionOf(rowTitled("Landed"))).toBeNull();
+    // A project with nothing to act on has no labels at all.
+    expect(document.querySelector(".proj[data-repo-path='/w/relay'] .agents-sec")).toBeNull();
+  });
+
+  it("steps through the rows in the order they show, the selected one holding its place", () => {
+    triage();
+    render(<Sidebar />);
+
+    // Opening the finished turn marks it seen, which makes it idle; it stays
+    // in its section, the same focused element, until the selection moves.
+    act(() => {
+      rowTitled("Finished").focus();
+      rowTitled("Finished").click();
+    });
+    expect(selected()).toBe("a3");
+    expect(sectionOf(rowTitled("Finished"))).toBe("Needs you");
+    expect(document.activeElement).toBe(rowTitled("Finished"));
+
+    press("ArrowDown");
+    expect(selected()).toBe("a4");
+    expect(document.activeElement).toBe(rowTitled("Busy"));
+    // Let go, it joins the rest in the list's order.
+    expect(titles()).toEqual(["Busy", "Open PR", "Fresh", "Finished", "Landed", "Quiet"]);
+    expect(sectionOf(rowTitled("Finished"))).toBeNull();
+
+    for (const [id, title] of [
+      ["a2", "Open PR"],
+      ["a1", "Fresh"],
+      ["a3", "Finished"],
+      ["a5", "Landed"],
+    ]) {
+      press("ArrowDown");
+      expect(selected()).toBe(id);
+      expect(document.activeElement).toBe(rowTitled(title));
+    }
+    press("ArrowUp");
+    expect(selected()).toBe("a3");
+    press("Home");
+    expect(selected()).toBe("a4");
+
+    // The window-wide shortcut steps the same rows, wrapping at the ends.
+    act(() => stepSelection(-1));
+    expect(selected()).toBe("a6");
+    act(() => stepSelection(1));
+    expect(selected()).toBe("a4");
+    act(() => stepSelection(1));
+    expect(selected()).toBe("a2");
+  });
+
+  it("folds the rest only: a row in a section is never folded away, however old", () => {
+    const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+    useAppStore.setState({
+      workspace: workspace(
+        [project("/w/fletch", "p1")],
+        [
+          agent("new", "p1", "/w/fletch", "Recent", minutesAgo(1)),
+          agent("o1", "p1", "/w/fletch", "Old 1", daysAgo(20)),
+          agent("o2", "p1", "/w/fletch", "Asked long ago", daysAgo(21)),
+          agent("o3", "p1", "/w/fletch", "Old 3", daysAgo(22)),
+          agent("o4", "p1", "/w/fletch", "Old 4", daysAgo(23)),
+        ],
+      ),
+      unseenResults: { o2: true },
+    });
+    render(<Sidebar />);
+
+    expect(titles()).toEqual(["Asked long ago", "Recent"]);
+    fireEvent.click(screen.getByText("3 older"));
+    expect(titles()).toEqual(["Asked long ago", "Recent", "Old 1", "Old 3", "Old 4"]);
+  });
+
+  it("reads each row's state on the host it runs on", () => {
+    thisMac();
+    studio();
+    // The studio's `fuji` finished a turn nobody has read; This Mac's did not.
+    hostStore("studio").setState({ unseenResults: { fuji: true } });
+    render(<Sidebar />);
+
+    expect(sectionOf(rowTitled("Theirs"))).toBe("Needs you");
+    expect(sectionOf(rowTitled("Mine"))).toBeNull();
+    expect(sectionOf(rowTitled("Atlas work"))).toBeNull();
+    expect(titles()).toEqual(["Theirs", "Mine", "Atlas work"]);
   });
 });

@@ -130,6 +130,13 @@ export function useEveryHost<U>(pick: (s: AppState, hostId: EnvironmentId) => U)
   );
 }
 
+/** `pick` with every host's view to hand (`viewOf`), whatever scope the caller
+ *  is in, compared item by item as `useEveryHost` is: for one list whose items
+ *  each read the host they run on, such as a sidebar group's rows. */
+export function useAcrossHosts<U>(pick: (view: (hostId: EnvironmentId) => AppState) => U[]): U[] {
+  return store(useShallow((state) => pick((hostId) => viewOf(state, hostId))));
+}
+
 /** `selector` over the store as the host on screen sees it, whatever scope
  *  the caller is in: for what follows the main pane from outside it. */
 export function useOnScreen<U>(selector: (s: AppState) => U): U {

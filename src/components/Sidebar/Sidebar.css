@@ -481,6 +481,27 @@ button.pname:focus-visible {
   outline-offset: -1px;
 }
 
+/* A work-state section (see `WorkSection`): a label in the fold row's grey and
+   inset, then its rows. Whatever follows the sections (the rest of the rows,
+   the fold, the runs) sits a step below them, so it doesn't read as the last
+   section's. */
+.agents-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.agents-sec-h {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px 2px 13px;
+  color: var(--fg-3);
+  user-select: none;
+}
+.agents-sec + :not(.agents-sec) {
+  margin-top: 6px;
+}
+
 .agent {
   --ag-sync: 2.4s;
   display: block;
