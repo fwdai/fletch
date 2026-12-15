@@ -21,10 +21,10 @@
 //!    predecessors newest first.
 //! 4. Rank entities (named/path > query > neighbour; then edge count, then
 //!    recency) and fit the rendered size to `budget_chars` ([`fit`]): the
-//!    assertions, lowest-ranked entity's first, give way while they fill more
-//!    than their share of the budget, then entities from the bottom; the
-//!    vision and the warnings are never dropped. What went goes to
-//!    `truncated`.
+//!    assertions give way while they fill more than their share of the
+//!    budget — a neighbour's first, those about what the read asked for last
+//!    ([`clip`]) — then entities from the bottom; the vision and the
+//!    warnings are never dropped. What went goes to `truncated`.
 //! 5. `warnings`: human-readable lines for contradictions, provisional
 //!    decisions, misses, and — given the reader's checkout — every path
 //!    anchor of what is served that the checkout does not have.
@@ -535,14 +535,15 @@ fn path_overlaps(a: &str, b: &str) -> bool {
 // Assembly
 
 /// The heads a read serves about `ranked`, in its order (each entity's in
-/// [`charter_rank`] order), each once; and, for the map, the ids of the
-/// implementation-level ones it leaves out.
+/// [`charter_rank`] order), each once and with the reason its entity is in
+/// the read; and, for the map, the ids of the implementation-level ones it
+/// leaves out.
 fn served_heads<'a>(
     graph: &'a Graph,
     map: bool,
     ranked: &[(&Entity, EntryReason)],
-) -> (Vec<&'a Assertion>, HashSet<&'a str>) {
-    let mut heads: Vec<&Assertion> = Vec::new();
+) -> (Vec<(&'a Assertion, EntryReason)>, HashSet<&'a str>) {
+    let mut heads: Vec<(&Assertion, EntryReason)> = Vec::new();
     // By id: a record about several entities is met once per entity.
     let mut detail_left_out: HashSet<&str> = HashSet::new();
     for (e, reason) in ranked {
@@ -550,11 +551,11 @@ fn served_heads<'a>(
         let mut about = heads_about(graph, &e.id);
         about.sort_by_key(|a| charter_rank(a));
         for a in about {
-            if heads.iter().any(|h| h.id == a.id) {
+            if heads.iter().any(|(h, _)| h.id == a.id) {
                 continue;
             }
             if targeted || a.domain != Domain::Implementation {
-                heads.push(a);
+                heads.push((a, *reason));
             } else if map {
                 detail_left_out.insert(a.id.as_str());
             }
@@ -563,7 +564,38 @@ fn served_heads<'a>(
     (heads, detail_left_out)
 }
 
-/// The bundle for `ranked`, serving the first `kept` of its heads.
+/// Splits `heads` into the `kept` a read serves and the rest it sheds, both
+/// in their order. A neighbour's records are shed first. In a read that asked
+/// for something, the vision's go next and what it asked about last, so
+/// naming an entity always returns what was decided about it; in the map,
+/// which asks for nothing, the vision's are the last to go. Within each, the
+/// lowest-ranked go first.
+fn clip(
+    heads: Vec<(&Assertion, EntryReason)>,
+    map: bool,
+    kept: usize,
+) -> (Vec<&Assertion>, Vec<&Assertion>) {
+    let keep_rank = |reason: EntryReason| match reason {
+        EntryReason::Neighbour => 2,
+        EntryReason::Vision => u8::from(!map),
+        _ => u8::from(map),
+    };
+    let mut order: Vec<usize> = (0..heads.len()).collect();
+    order.sort_by_key(|&i| keep_rank(heads[i].1));
+    let keep: HashSet<usize> = order.into_iter().take(kept).collect();
+    let mut served = Vec::new();
+    let mut shed = Vec::new();
+    for (i, (a, _)) in heads.into_iter().enumerate() {
+        if keep.contains(&i) {
+            served.push(a);
+        } else {
+            shed.push(a);
+        }
+    }
+    (served, shed)
+}
+
+/// The bundle for `ranked`, serving `kept` of its heads ([`clip`]).
 #[allow(clippy::too_many_arguments)]
 fn assemble(
     graph: &Graph,
@@ -575,8 +607,8 @@ fn assemble(
     kept: usize,
     missing: Option<&HashSet<String>>,
 ) -> Bundle {
-    let (mut heads, detail_left_out) = served_heads(graph, map, ranked);
-    let shed = heads.split_off(kept.min(heads.len()));
+    let (heads, detail_left_out) = served_heads(graph, map, ranked);
+    let (heads, shed) = clip(heads, map, kept);
     let (assertions, contradictions) = bundle_assertions(graph, &heads, query.include_history);
     let mut warnings = warnings(graph, &assertions, &contradictions, misses, truncated);
     if !shed.is_empty() {

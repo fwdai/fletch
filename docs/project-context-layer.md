@@ -235,9 +235,10 @@ opened.
   architectural heads alone, and the map says how many records it left out.
   Before this rule the map of a project a month old overflowed its budget
   on one entity's detail and showed no map at all. Budgeted at 12k chars:
-  while the records fill more than half of it they give way first, the
-  lowest-ranked entity's first and with a "decisions not shown" warning,
-  then entities do; the vision and warnings are never dropped. Dropping
+  while the records fill more than half of it they give way first (a
+  neighbour's, then — in a read that asked for something — the vision's,
+  and last those about what it asked for; in the map the vision's go last),
+  with a "decisions not shown" warning, then entities do; the vision and warnings are never dropped. Dropping
   entities alone once served a crowded project's map, paths and query reads
   with no entity at all: the one decided about most went last, and its
   records took every other entity with them.

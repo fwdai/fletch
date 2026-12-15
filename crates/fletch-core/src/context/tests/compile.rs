@@ -688,6 +688,55 @@ fn a_crowded_project_still_serves_entities_to_name() {
     }
 }
 
+/// A read that names an entity serves what was decided about it: when the
+/// records are clipped, the neighbours' and the vision's give way before
+/// the named entity's.
+#[test]
+fn a_named_entity_s_records_outlast_the_vision_s_when_clipped() {
+    let why = "Because the conversation settled it this way after weighing the options. ";
+    let mut entities = vec![vision("v"), feature("f", "checkout")];
+    let mut assertions = Vec::new();
+    let mut relations = Vec::new();
+    for i in 0..24 {
+        let s = format!("The product is sold to teams, never to one person, rule {i}");
+        let mut a = assertion(&format!("v{i:02}"), &["v"], &s);
+        a.domain = Domain::Business;
+        a.rationale = why.repeat(3);
+        assertions.push(a);
+    }
+    let mut decided = assertion("fd", &["f"], "Checkout takes one card per order");
+    decided.domain = Domain::Business;
+    assertions.push(decided);
+    for i in 0..30 {
+        let id = format!("n{i:02}");
+        let mut n = feature(&id, &format!("neighbour-{i:02}"));
+        n.summary = "What the user gets from this feature. ".repeat(8);
+        entities.push(n);
+        relations.push(link(&id, "f", Rel::Serves));
+    }
+    let g = graph(entities, assertions, relations);
+
+    let q = CompileQuery {
+        entities: vec!["checkout".into()],
+        ..Default::default()
+    };
+    let b = compile(&g, &q, None);
+    let md = render_markdown(&b);
+    assert!(
+        md.len() <= DEFAULT_BUDGET_CHARS,
+        "{} chars:\n{md}",
+        md.len()
+    );
+    assert!(
+        md.contains("decisions not shown"),
+        "nothing was clipped:\n{md}"
+    );
+    assert!(
+        ids(b.assertions.iter().map(|a| &a.assertion)).contains(&"fd"),
+        "the named entity's record was clipped:\n{md}"
+    );
+}
+
 #[test]
 fn the_overview_mode_of_compile_is_the_overview() {
     let g = project(3);
