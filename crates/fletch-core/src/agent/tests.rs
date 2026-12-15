@@ -487,7 +487,10 @@ fn codex_args_reasoning_effort_when_thinking_set() {
         thinking: Some("high"),
         ..Default::default()
     });
-    assert!(args.args.contains(&"reasoning_effort=\"high\"".to_string()));
+    // Codex rejects a `-c` key it doesn't know, so the exact name matters.
+    assert!(args
+        .args
+        .contains(&"model_reasoning_effort=\"high\"".to_string()));
 }
 
 #[test]

@@ -471,7 +471,7 @@ pub(crate) fn codex_build_args(turn: &TurnArgs) -> crate::exec_session::TurnInvo
     args.push("sandbox_mode=\"danger-full-access\"".into());
     if let Some(effort) = thinking {
         args.push("-c".into());
-        args.push(format!("reasoning_effort=\"{effort}\""));
+        args.push(format!("model_reasoning_effort=\"{effort}\""));
     }
     args.extend(model_args(model));
     args.extend(instructions::codex_config_args(extra));
