@@ -1,7 +1,7 @@
 import type { KeyboardEvent, MouseEvent } from "react";
 import { useRef, useState } from "react";
 import { contextPercent, resolveContextWindow } from "@/adapters/usage";
-import type { AgentRecord, AgentStatus, ShortStats } from "@/api";
+import type { AgentRecord, AgentStatus, RoadmapItem, ShortStats } from "@/api";
 import { HostChip } from "@/components/HostChip";
 import { Icon } from "@/components/Icon";
 import { ProviderIcon } from "@/components/ProviderIcon";
@@ -39,6 +39,8 @@ function activateOnKey(e: KeyboardEvent, fn: () => void) {
 interface RealRowProps {
   kind: "real";
   agent: AgentRecord;
+  /** The roadmap item the agent is stamped on, if any (`useItemsByAgent`). */
+  item?: RoadmapItem;
   active: boolean;
   onClick: () => void;
 }
@@ -58,7 +60,7 @@ export function AgentRow(props: Props) {
 
 // ── real agent ───────────────────────────────────────────────────────────────
 
-function RealRow({ agent, active, onClick }: RealRowProps) {
+function RealRow({ agent, item, active, onClick }: RealRowProps) {
   const usage = useAppStore((s) => s.usage[agent.id]);
   // Every PR across the agent's repos — each checkout's whole set, since
   // sub-agents each open their own — with the persisted database snapshot as
@@ -121,13 +123,14 @@ function RealRow({ agent, active, onClick }: RealRowProps) {
     openThreadRoot !== undefined && subagents.some((c) => c.task.toolUseId === openThreadRoot);
   const highlighted = active && !childActive;
 
-  // The row leads with what the agent is doing: its own title once it has set
-  // one (see the `set_title` mailbox op), else the first line of the user's
-  // prompt in the draft's muted style. The codename moves to the subtitle —
-  // still the handle for the branch and for talking about the agent, but not
-  // what anyone scans the list by.
-  const title = agent.title || firstShort(agent.task) || "Untitled";
-  const untitled = !agent.title;
+  // The row leads with what the agent is doing: the roadmap item it is working,
+  // in the board's words (code, then title), when it is stamped on one; else its
+  // own title once it has set one (see the `set_title` mailbox op), else the
+  // first line of the user's prompt in the draft's muted style. The codename
+  // moves to the subtitle — still the handle for the branch and for talking
+  // about the agent, but not what anyone scans the list by.
+  const title = item?.title || agent.title || firstShort(agent.task) || "Untitled";
+  const untitled = !item && !agent.title;
   const age = formatAge(agent.created_at, now);
   // The turn reads as working by the same measure the chat goes by
   // (`isAgentBusy`): the host's status, a turn it has opened but not yet
@@ -211,8 +214,9 @@ function RealRow({ agent, active, onClick }: RealRowProps) {
             // Native title, as on SubagentRow: the row truncates, and the
             // hover-delayed browser tooltip recovers the full text without
             // firing the app tooltip on every pass over the row.
-            title={title}
+            title={item ? `${item.code} ${title}` : title}
           >
+            {item && <span className="ag-code mono text-xs">{item.code}</span>}
             {title}
           </span>
           {runLive && (

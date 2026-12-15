@@ -3,6 +3,7 @@ import type { AgentRecord, WfRun } from "@/api";
 import { HostChip } from "@/components/HostChip";
 import { Icon } from "@/components/Icon";
 import { ProjectIcon } from "@/components/ProjectIcon";
+import { useItemsByAgent } from "@/roadmapRows";
 import type { DraftAgent } from "@/store";
 import { onHost, useAppStore, useHostId, useOnHost, useOnScreenSelection } from "@/store";
 import { useGate } from "@/store/capabilities";
@@ -88,6 +89,13 @@ export function ProjectGroup({
   const isOnScreen = (row: SidebarRow, id: string | null) =>
     id !== null && row.id === id && hostOfRow(row) === selection.hostId;
   const selectedAgent = agents.find((a) => isOnScreen(a, selection.agentId));
+  // The roadmap item each row's agent is working, so the row names it as the
+  // board does. One subscription for the group, to the board on the group's
+  // host, and none for a group with no agent there. A row on another host (a
+  // paired host's agent in This Mac's project) is stamped on that host's board,
+  // which this one does not read, so it keeps its own title.
+  const onGroupHostRow = (a: AgentRecord) => hostOfRow(a) === groupHost;
+  const itemOf = useItemsByAgent(agents.filter(onGroupHostRow).map((a) => a.project_id));
 
   const count = agents.length + drafts.length + runs.length;
   // A project with nothing in it has nothing to fold: it draws as one quiet
@@ -143,6 +151,7 @@ export function ProjectGroup({
         <AgentRow
           kind="real"
           agent={a}
+          item={onGroupHostRow(a) ? itemOf.get(a.id) : undefined}
           active={isOnScreen(a, selection.agentId)}
           onClick={() => onHost(hostId, (s) => s.selectAgent(a.id))}
         />

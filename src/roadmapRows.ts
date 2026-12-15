@@ -22,7 +22,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RoadmapItem } from "@/api";
 import { useEngine } from "@/api/engine";
+import { hostSupports } from "@/remote/types";
 import { applyRowEvent, createRowSync } from "@/rowSync";
+import { useHostEntry } from "@/store/capabilities";
+import type { EnvironmentEntry } from "@/store/environments";
 
 /** How one project's board is doing.
  *
@@ -164,6 +167,47 @@ export function useRoadmapRows(
 /** One project's snapshot attempt — read, or a reason it wasn't. */
 type Snapshot = { id: string; rows: RoadmapItem[] } | Failed;
 type Failed = { id: string; failure: string };
+
+/** The item each agent is working, by agent id: the row stamped with it in
+ *  `agent_id` — a queue-built item (`active`, then `in_review` and `done`) or a
+ *  manual hand-off (`proposed | open`). An agent named on several rows is
+ *  working the one not yet `done`, and among equals the one stamped last (a
+ *  stamp is a write, so `updated_at`): the engine's `roadmap::store::for_agent`
+ *  rule, so the chip and the reviewer name the same item. */
+export function itemsByAgent(rows: readonly RoadmapItem[]): ReadonlyMap<string, RoadmapItem> {
+  const byAgent = new Map<string, RoadmapItem>();
+  for (const row of rows) {
+    if (!row.agent_id) continue;
+    const held = byAgent.get(row.agent_id);
+    if (!held || outranks(row, held)) byAgent.set(row.agent_id, row);
+  }
+  return byAgent;
+}
+
+function outranks(a: RoadmapItem, b: RoadmapItem): boolean {
+  const aDone = a.status === "done";
+  const bDone = b.status === "done";
+  if (aDone !== bDone) return bDone;
+  return a.updated_at > b.updated_at;
+}
+
+/** Whether `host` answers a board read. Narrower than the `roadmap` gate, which
+ *  is the board's and needs the host to take writes too: a device paired only
+ *  to observe may still read what its agents are building. */
+export function readsBoards(host: EnvironmentEntry): boolean {
+  return host.kind === "local" || hostSupports(host.protocol, "roadmap_list_items");
+}
+
+/** [`itemsByAgent`] over the boards of `projectIds`, live — for a surface that
+ *  holds agents and names the ticket each is working: the workspace header, a
+ *  sidebar project group. Ids may repeat and come in any order (they are
+ *  usually the agents' own), and the subscription keys on the set. A host that
+ *  cannot be read ([`readsBoards`]) is never asked. */
+export function useItemsByAgent(projectIds: readonly string[]): ReadonlyMap<string, RoadmapItem> {
+  const readable = readsBoards(useHostEntry());
+  const { rows } = useRoadmapRows(readable ? [...new Set(projectIds)].sort() : []);
+  return useMemo(() => itemsByAgent(rows), [rows]);
+}
 
 /** One row by id, live — for a surface that holds an item id but no board.
  *
