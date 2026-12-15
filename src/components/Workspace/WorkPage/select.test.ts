@@ -120,6 +120,15 @@ describe("stageOf", () => {
       "build",
     );
   });
+
+  it("builds again on uncommitted work over a merged pull request", () => {
+    expect(
+      stage({
+        git: git({ files: [file], additions: 3, deletions: 1 }),
+        pr: pr({ state: "merged" }),
+      }),
+    ).toBe("build");
+  });
 });
 
 describe("titleOf", () => {

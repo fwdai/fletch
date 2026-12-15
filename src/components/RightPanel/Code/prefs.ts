@@ -24,9 +24,21 @@ export const saveMode = (mode: CodeMode) => localStorage.setItem(MODE_KEY, mode)
 export const loadBase = (): DiffBaseMode => parseBase(localStorage.getItem(BASE_KEY));
 export const saveBase = (base: DiffBaseMode) => localStorage.setItem(BASE_KEY, base);
 
-/** Make the Code panel open on every change since the fork. The panel reads
- *  these on mount, so call it before switching the right rail to Code. */
+/** Announced on `window` when the choices are set from outside the panel, so
+ *  a panel that is already mounted takes them up (`onPreset`). */
+const PRESET_EVENT = "q2:codePreset";
+
+/** Show every change since the fork in the Code panel: saved for a panel
+ *  that mounts later, and announced to one that is on screen now. */
 export function presetReviewAllChanges() {
   saveMode("changes");
   saveBase("fork");
+  window.dispatchEvent(new Event(PRESET_EVENT));
+}
+
+/** Run `apply` whenever the choices are preset from outside the panel.
+ *  Returns the unsubscribe. */
+export function onPreset(apply: () => void): () => void {
+  window.addEventListener(PRESET_EVENT, apply);
+  return () => window.removeEventListener(PRESET_EVENT, apply);
 }

@@ -49,7 +49,8 @@ export const STAGE_LABEL: Record<Stage, string> = {
 /** Where the work is on its way from brief to shipped, read off the ladder
  *  (`buildLadder`); null before the checkout's git state has loaded (no rows).
  *
- *  - ship: the pull request merged, with nothing since.
+ *  - ship: the pull request merged, with nothing since — work in the tree or
+ *    commits on top of it is a build again, whatever the old PR says.
  *  - With a pull request open (the ladder has a Checks row only then): build
  *    while the next step is the tree's own (uncommitted or unpushed work on
  *    top of it); verify while checks, the review or the PR itself are running
@@ -63,10 +64,11 @@ export function stageOf(rows: readonly LadderRow[]): Stage | null {
   if (rows.length === 0) return null;
   const row = (key: LadderRow["key"]) => rows.find((r) => r.key === key);
   const pr = row("pr");
-  if (pr?.mark === "done" && pr.tone === "merged") return "ship";
+  const next = rows.find((r) => r.current)?.key;
+  const ownWork = next === "changes" || next === "commits";
+  if (pr?.mark === "done" && pr.tone === "merged") return ownWork ? "build" : "ship";
   if (row("checks")) {
-    const next = rows.find((r) => r.current)?.key;
-    if (next === "changes" || next === "commits") return "build";
+    if (ownWork) return "build";
     const held = rows.some(
       (r) =>
         (r.key === "pr" || r.key === "checks" || r.key === "review") &&

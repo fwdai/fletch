@@ -26,7 +26,7 @@ import type {
   Workspace as Snapshot,
 } from "@/api";
 import { type ChatItem, useAppStore } from "@/store";
-import { fireEvent, render, screen } from "@/test/render";
+import { act, fireEvent, render, screen } from "@/test/render";
 import { Workspace } from "..";
 import { WorkPage } from ".";
 
@@ -231,6 +231,21 @@ describe("WorkPage", () => {
     fireEvent.keyDown(document.body, { key: "f", metaKey: true, ctrlKey: true });
     expect(document.querySelector(".wp-talk")).not.toBeNull();
     expect(document.getElementById("chat-search-input")).not.toBeNull();
+  });
+
+  it("opens the conversation for a request to show one of its rows", () => {
+    const fuji = agent();
+    seat(fuji, [user("Make the login page remember me"), say("Done.")]);
+    render(<WorkPage agent={fuji} item={null} banners={null} />);
+    expect(document.querySelector(".wp-talk")).toBeNull();
+
+    // Another conversation's request is not this page's.
+    act(() => useAppStore.setState({ chatFocus: { agentId: "etna", toolUseId: "t1" } }));
+    expect(document.querySelector(".wp-talk")).toBeNull();
+
+    // Stepping back out of a sub-agent thread asks for its card here.
+    act(() => useAppStore.setState({ chatFocus: { agentId: "fuji", toolUseId: "t1" } }));
+    expect(document.querySelector(".wp-talk")).not.toBeNull();
   });
 
   it("is how a sidebar workspace opens while the preference is on; a hidden chat opens as a chat", () => {

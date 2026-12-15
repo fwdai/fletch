@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   loadBase,
   loadMode,
+  onPreset,
   parseBase,
   parseMode,
   presetReviewAllChanges,
@@ -17,6 +18,8 @@ beforeEach(() => {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
   });
+  // Where a preset is announced to a panel already on screen.
+  vi.stubGlobal("window", new EventTarget());
 });
 
 describe("parseMode", () => {
@@ -59,5 +62,15 @@ describe("stored preferences", () => {
     presetReviewAllChanges();
     expect(loadMode()).toBe("changes");
     expect(loadBase()).toBe("fork");
+  });
+
+  it("tells a panel that is already on screen, until it stops listening", () => {
+    const apply = vi.fn();
+    const off = onPreset(apply);
+    presetReviewAllChanges();
+    expect(apply).toHaveBeenCalledTimes(1);
+    off();
+    presetReviewAllChanges();
+    expect(apply).toHaveBeenCalledTimes(1);
   });
 });

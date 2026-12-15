@@ -15,7 +15,7 @@ import { FilePanel } from "@/components/RightPanel/FilePanel";
 import { isAgentBusy } from "@/helpers";
 import { useAppStore } from "@/store";
 import { Changes } from "./Changes";
-import { type CodeMode, loadBase, loadMode, saveBase, saveMode } from "./prefs";
+import { type CodeMode, loadBase, loadMode, onPreset, saveBase, saveMode } from "./prefs";
 import { useAgentGit } from "./useAgentGit";
 
 export function CodePanel({ agent }: { agent: AgentRecord }) {
@@ -28,6 +28,17 @@ export function CodePanel({ agent }: { agent: AgentRecord }) {
   useEffect(() => {
     setSelectedPath(null);
   }, [agent.id]);
+
+  // A view asked for from outside while the panel is on screen (the work
+  // page's Changes line, the Git panel's "Review all changes in Code").
+  useEffect(
+    () =>
+      onPreset(() => {
+        setMode(loadMode());
+        setDiffBase(loadBase());
+      }),
+    [],
+  );
 
   const changeMode = (m: CodeMode) => {
     setMode(m);

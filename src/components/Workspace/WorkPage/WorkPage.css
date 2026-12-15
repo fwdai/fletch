@@ -128,7 +128,10 @@
   display: flex;
   align-items: center;
 }
-.wp-stages:not(:last-child) {
+.wp-track {
+  container-type: inline-size;
+}
+.wp-track:not(:last-child) {
   margin-bottom: 16px;
 }
 .wp-stages.s-needs-you {
@@ -184,6 +187,27 @@
 }
 .wp-stage-ln.done {
   background: var(--fg-3);
+}
+/* A narrow pane (the right panel open on a small window): the five names do
+ * not fit on one line, so only the current stage keeps its name and the
+ * lines between them shorten. */
+@container (max-width: 520px) {
+  .wp-stage:not(.cur) {
+    position: relative;
+    gap: 0;
+  }
+  .wp-stage:not(.cur) .wp-stage-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .wp-stage-ln {
+    min-width: 8px;
+    margin: 0 6px;
+  }
 }
 
 /* Where it stands, and the one action. */

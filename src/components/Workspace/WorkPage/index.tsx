@@ -5,7 +5,7 @@
 // lives. The composer stays at the foot, so a follow-up is always one line
 // away; the conversation itself is behind its door, in full.
 
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { AgentRecord, RoadmapItem } from "@/api";
 import { buildingAgent } from "@/components/RoadmapScreen/Roadmap/builders";
 import { useAppStore } from "@/store";
@@ -48,6 +48,13 @@ export function WorkPage({
   // The conversation's door: ⌘F opens it with the find bar over it.
   const [talkOpen, setTalkOpen] = useState(false);
   const find = useFindInChat(agent.id, () => setTalkOpen(true));
+  // A request to show one of this conversation's rows (stepping back out of
+  // a sub-agent thread lands on its card) opens the door: the row that
+  // answers it is only mounted with the conversation.
+  const focusHere = useAppStore((s) => s.chatFocus?.agentId === agent.id);
+  useEffect(() => {
+    if (focusHere) setTalkOpen(true);
+  }, [focusHere]);
   // A send takes the conversation, when it is open, back to its bottom.
   const toBottom = useRef(() => {});
 
