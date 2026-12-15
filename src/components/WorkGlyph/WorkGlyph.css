@@ -1,0 +1,50 @@
+/* A unit of work's state as one mark (`WorkGlyph`), in a 14px box so marks of
+   every state share a centre. Working turns with the motion it sits beside
+   (`--ag-sync` on a sidebar row). */
+.work-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.work-glyph i {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.work-glyph.needs-you i {
+  background: var(--att);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--att), transparent 82%);
+}
+.work-glyph.working i {
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--success);
+  border-right-color: transparent;
+  animation: workGlyphTurn var(--ag-sync, 2.4s) linear infinite;
+}
+.work-glyph.ready i {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--info);
+  transform: rotate(45deg);
+}
+.work-glyph.shipped i {
+  background: var(--merged);
+}
+.work-glyph.idle i {
+  border: 1.5px solid var(--fg-3);
+}
+@keyframes workGlyphTurn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .work-glyph.working i {
+    animation: none;
+  }
+}

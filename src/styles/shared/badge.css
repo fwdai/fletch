@@ -92,58 +92,18 @@
 .agent-sub .a-task.a-codename {
   color: var(--fg-2);
 }
-.agent-sub .a-diff {
+/* a diff's size, on a byline or the details card */
+.a-diff {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   letter-spacing: -0.02em;
   flex-shrink: 0;
 }
-.agent-sub .a-diff .add {
+.a-diff .add {
   color: var(--success);
 }
-.agent-sub .a-diff .del {
+.a-diff .del {
   color: var(--danger);
-}
-/* running sub-agents count — a glyph + count in the accent: it is live
- * activity, the reason the row is still working. */
-.agent-sub .a-subagents {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  color: var(--accent);
-  font-size: var(--fs-xs);
-  font-family: var(--font-mono);
-  flex-shrink: 0;
-}
-/* autopilot mark — a hint on an existing row, not an announcement. Rendered
- * only while the agent is on a turn autopilot started (see AutopilotMark). */
-.agent-sub .a-autopilot {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-/* working: the accent, breathing like the row's dev-server heartbeat but without
- * the halo — the agent's own activity cues (rail / loader / shimmer) already own
- * the loud end of this row. */
-.agent-sub .a-autopilot.working {
-  color: var(--accent);
-}
-.agent-sub .a-autopilot.working svg {
-  animation: apBreathe 2.6s var(--ease) infinite;
-}
-@keyframes apBreathe {
-  0%,
-  100% {
-    opacity: 0.5;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .agent-sub .a-autopilot.working svg {
-    animation: none;
-  }
 }
 .agent-sub .a-time {
   color: var(--fg-3);
@@ -172,8 +132,8 @@
   background: var(--hover);
 }
 
-/* the agent row's details card (`AgentDetailsPopover`), hung off the sandbox
- * glyph: every fact on a tight line of its own. An `AnchoredPopover` positions
+/* the agent row's details card (`AgentDetailsPopover`), hung off the row's
+ * state glyph: every fact on a tight line of its own. An `AnchoredPopover` positions
  * it, at body level, so the sidebar's scroller cannot clip it. */
 .ag-details-pop {
   width: 232px;
@@ -211,10 +171,13 @@
 .ag-details-pop .st-row {
   line-height: 16px;
 }
-/* a 12px glyph centred on its heading's 16px line */
+/* a 12px glyph centred on its heading's 16px line, and the 14px state glyph */
 .ag-details-pop .ws-pop-iso .ws-iso,
 .ag-details-pop .ag-prov-chip {
   margin-top: 2px;
+}
+.ag-details-pop .work-glyph {
+  margin-top: 1px;
 }
 .ag-details-pop .ws-pop-div {
   margin: 6px 0;
@@ -237,7 +200,13 @@
   color: var(--fg-2);
   flex-shrink: 0;
 }
+/* A long value (a branch, a codename) ellipsizes on its one line; its full
+ * text is the hover title (`Fact`). */
 .ag-details-pop .st-row .st-v {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--fg-0);
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;

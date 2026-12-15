@@ -1098,13 +1098,14 @@ button.ag-wf-tile {
   pointer-events: none;
 }
 
-/* A run's step agents nest under it — indented past the run's rail with a faint
-   guide rail, quieter than a top-level agent so the run stays the anchor. */
+/* A run's step agents, and an agent's sub-agents, nest under it — a faint
+   guide rail under the parent's tile or state glyph, quieter than a top-level
+   row so the parent stays the anchor. */
 .run-steps {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  margin: 1px 0 3px 14px;
+  margin: 1px 0 3px 22px;
   padding-left: 6px;
   border-left: 1px solid var(--bd-soft);
 }

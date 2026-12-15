@@ -1,11 +1,16 @@
 import type { RefObject } from "react";
 import type { ContextState } from "@/adapters/usage";
-import type { AgentRecord } from "@/api";
+import type { AgentRecord, RoadmapItem } from "@/api";
 import { AgentIdentityChip, useAgentIdentityLabel } from "@/components/AgentIdentityChip";
 import { IsolationDetail } from "@/components/TitleBar/WorkspaceStatus/IsolationDetail";
 import { AnchoredPopover } from "@/components/ui";
 import { providerLabel } from "@/data/providers";
 import { formatCost, formatTokens } from "@/util/format";
+import type { AgentPr } from "@/util/prState";
+import type { WorkState } from "@/workState";
+import type { SubagentChild } from "../subagentChildren";
+import { Fact } from "./Fact";
+import { WorkPart } from "./WorkPart";
 
 export interface AgentStats {
   launched: string;
@@ -25,17 +30,26 @@ export interface AgentStats {
   costUsd: number | null;
 }
 
-/** The agent row's one details card, floated off its sandbox glyph
- *  (`anchorRef`) on hover. Dense, in two parts, each fact under what it is
- *  about: the sandbox, its state and since when the workspace has run, then
- *  the agent in it and what that has used. Display only, but the pointer can
- *  move into it to select text. */
+/** The agent row's one details card, floated off its state glyph
+ *  (`anchorRef`) on hover: everything the one-line row leaves out. Dense, in
+ *  three parts, each fact under what it is about: the work (its state and
+ *  what came of it, see `WorkPart`), the sandbox, its state and since when the
+ *  workspace has run, then the agent in it and what that has used. Display
+ *  only, but the pointer can move into it to select text. */
 export function AgentDetailsPopover({
   agent,
+  state,
+  item,
+  prs,
+  subagents,
   stats,
   anchorRef,
 }: {
   agent: AgentRecord;
+  state: WorkState;
+  item?: RoadmapItem;
+  prs: readonly AgentPr[];
+  subagents: SubagentChild[];
   stats: AgentStats;
   anchorRef: RefObject<HTMLElement | null>;
 }) {
@@ -68,10 +82,12 @@ export function AgentDetailsPopover({
       // here would otherwise select the row.
       onClick={(e) => e.stopPropagation()}
     >
+      <WorkPart agent={agent} state={state} item={item} prs={prs} subagents={subagents} />
+      <div className="ws-pop-div" />
       <IsolationDetail agent={agent} compact>
         <div className="st-rows">
-          <Row label="Launched" value={stats.launched} />
-          <Row label="Runtime" value={stats.runtime} />
+          <Fact label="Launched">{stats.launched}</Fact>
+          <Fact label="Runtime">{stats.runtime}</Fact>
         </div>
       </IsolationDetail>
       <div className="ws-pop-div" />
@@ -81,7 +97,7 @@ export function AgentDetailsPopover({
           <div className="ws-pop-iso-title">{provider}</div>
           {identity !== provider && <div className="ws-pop-iso-hint">{identity}</div>}
           <div className="st-rows">
-            <Row label="Context" value={contextLabel} />
+            <Fact label="Context">{contextLabel}</Fact>
             {/* Drawn only with a share to draw: an empty track between two
                 rows reads as a second divider. */}
             {stats.contextPct != null && (
@@ -89,22 +105,13 @@ export function AgentDetailsPopover({
                 <div className="st-bar-fill" style={{ width: `${stats.contextPct}%` }} />
               </div>
             )}
-            <Row label="Tokens" value={ioLabel} />
+            <Fact label="Tokens">{ioLabel}</Fact>
             {stats.costUsd != null && stats.costUsd > 0 && (
-              <Row label="Cost" value={formatCost(stats.costUsd)} />
+              <Fact label="Cost">{formatCost(stats.costUsd)}</Fact>
             )}
           </div>
         </div>
       </div>
     </AnchoredPopover>
-  );
-}
-
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="st-row">
-      <span className="st-k">{label}</span>
-      <span className="st-v">{value}</span>
-    </div>
   );
 }

@@ -14,8 +14,7 @@ import { RunRow } from "@/workflows/run/RunRow";
 import { AgentRow } from "./AgentRow";
 import { foldAgents } from "./foldAgents";
 import { rowHost, type SidebarRow } from "./hostGroups";
-import { useWorkSections } from "./useWorkSections";
-import { WorkSection } from "./WorkSection";
+import { useWorkOrder } from "./useWorkOrder";
 
 interface Props {
   /** Project display name. */
@@ -100,10 +99,10 @@ export function ProjectGroup({
   const itemsByAgent = useItemsByAgent(agents.filter(onGroupHostRow).map((a) => a.project_id));
   const itemOf = (a: AgentRecord) => (onGroupHostRow(a) ? itemsByAgent.get(a.id) : undefined);
 
-  // What needs the user, what is working and what is ready to check are listed
-  // first, each under its label; the rest keep the list's order below them,
-  // under the fold.
-  const { sections, rest } = useWorkSections(agents, {
+  // What needs the user, what is ready to check and what is working lead the
+  // group, in that order, each row's glyph saying which; the rest keep the
+  // list's order below them, under the fold.
+  const { front, rest, stateOf } = useWorkOrder(agents, {
     hostOf: hostOfRow,
     itemOf,
     selected: selectedAgent,
@@ -122,9 +121,9 @@ export function ProjectGroup({
 
   // "Show N older" unfolds the group until it is folded again; the choice is
   // per group and per mount, so a fresh launch starts tidy. The fold is over
-  // the rest only: a row in a section is never folded away. The rows above the
-  // fold keep their places either way: the older ones are revealed BELOW the
-  // fold row, never re-interleaved by date, so a pinned (selected / running)
+  // the rest only: a row that leads the group is never folded away. The rows
+  // above the fold keep their places either way: the older ones are revealed
+  // BELOW the fold row, never re-interleaved by date, so a pinned (selected)
   // row that predates some hidden ones doesn't watch them jump in above it.
   const [unfolded, setUnfolded] = useState(false);
   const { shown, hidden } = useMemo(() => {
@@ -165,6 +164,7 @@ export function ProjectGroup({
           kind="real"
           agent={a}
           item={itemOf(a)}
+          state={stateOf(a)}
           active={isOnScreen(a, selection.agentId)}
           onClick={() => onHost(hostId, (s) => s.selectAgent(a.id))}
         />
@@ -264,11 +264,7 @@ export function ProjectGroup({
             </EngineScope>
           );
         })}
-        {sections.map((s) => (
-          <WorkSection key={s.state} state={s.state} count={s.agents.length}>
-            {s.agents.map(agentRow)}
-          </WorkSection>
-        ))}
+        {front.map(agentRow)}
         {shown.map(agentRow)}
         {unfolded && hidden.map(agentRow)}
         {/* The toggle closes the list either way: "N older" under the recent

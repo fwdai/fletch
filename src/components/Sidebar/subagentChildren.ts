@@ -2,7 +2,7 @@
 // Claude's backgrounded sub-agents (store/backgroundTasks) outlive the main
 // turn, so an agent whose status reads `idle` may still have work in flight.
 // This collapses that agent's task map into the ordered subset the AgentRow
-// keeps working for, counts in its chips, and expands under itself — one
+// keeps working for, counts on its details card, and expands under itself — one
 // child per top-level sub-agent that is running or failed recently. Same
 // shape as stepChildren for a workflow run's step agents.
 

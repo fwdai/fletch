@@ -5,7 +5,8 @@ import { useOnHost } from "@/store";
 import type { StepChild } from "./stepChildren";
 
 /** A run's step agent as a sidebar child of its RunRow — visually subordinate
- *  (indented, quieter) but speaking the same status vocabulary as `AgentRow`.
+ *  (indented, quieter), in the rail / shimmer / loader vocabulary a sub-agent
+ *  row speaks too.
  *  Clicking puts the run's host on screen and focuses that step's chat in
  *  the run monitor. Step agents are capability-restricted and owned by the
  *  run, so this row carries no stop/archive actions — its lifecycle is the

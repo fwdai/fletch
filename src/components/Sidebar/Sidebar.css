@@ -481,27 +481,6 @@ button.pname:focus-visible {
   outline-offset: -1px;
 }
 
-/* A work-state section (see `WorkSection`): a label in the fold row's grey and
-   inset, then its rows. Whatever follows the sections (the rest of the rows,
-   the fold, the runs) sits a step below them, so it doesn't read as the last
-   section's. */
-.agents-sec {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.agents-sec-h {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 9px 2px 13px;
-  color: var(--fg-3);
-  user-select: none;
-}
-.agents-sec + :not(.agents-sec) {
-  margin-top: 6px;
-}
-
 .agent {
   --ag-sync: 2.4s;
   display: block;
@@ -587,12 +566,6 @@ button.pname:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A roadmap item's code ahead of its title, as the board's card leads with it. */
-.agent-row .ag-code {
-  margin-right: 6px;
-  color: var(--fg-3);
-  font-weight: 500;
-}
 .ag-name.ag-name-draft {
   color: var(--fg-1);
   font-weight: 500;
@@ -600,32 +573,37 @@ button.pname:focus-visible {
 .ag-name.shimmer {
   animation-duration: var(--ag-sync);
 }
-.agent-row .ag-run {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+/* A workspace or draft on one line (see `AgentRow`): its glyph, its title at
+   body weight, the age at the right. The glyph's 18px box is a run's tile's,
+   so every top-level title in a group starts on one edge. */
+.agent.one-line {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+.agent.one-line .ag-name {
+  font-weight: 400;
+}
+.agent-row .ag-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
   flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  color: var(--success);
-  background: color-mix(in oklch, var(--success), transparent 88%);
-  border: 1px solid color-mix(in oklch, var(--success), transparent 58%);
-  animation: agRun 2.6s var(--ease) infinite;
+  border-radius: 4px;
+  transition: background 0.1s;
 }
-.agent-row .ag-run svg {
-  margin-left: 1px;
+/* The glyph opens the row's details card, so it answers the pointer. */
+.agent-row .ag-glyph.has-details:hover {
+  background: var(--hover);
 }
-@keyframes agRun {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in oklch, var(--success), transparent 80%);
-    border-color: color-mix(in oklch, var(--success), transparent 62%);
-  }
-  50% {
-    box-shadow: 0 0 7px 0 color-mix(in oklch, var(--success), transparent 42%);
-    border-color: color-mix(in oklch, var(--success), transparent 34%);
-  }
+/* A spawn's current step after its title: both give way, the step first. */
+.agent-row .ag-stage {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ag-slot {
@@ -652,6 +630,14 @@ button.pname:focus-visible {
 .ag-slot .ag-meta.wide {
   width: auto;
   justify-content: flex-end;
+}
+/* A one-line row's meta (an error, the age) takes its own room, so the title
+   ellipsizes before it; the hover actions still fade in over it. */
+.ag-slot .ag-meta.inline {
+  position: static;
+  transform: none;
+  width: auto;
+  gap: 6px;
 }
 .ag-slot .ag-actions {
   gap: 2px;

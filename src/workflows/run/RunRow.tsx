@@ -1,7 +1,7 @@
-// run/RunRow.tsx — a workflow run as a sidebar row. Same skeleton and status
-// vocabulary as an agent row (AgentRow) so it reads as native, with one
-// deliberate difference: a persistent accent-tinted workflow tile where an
-// agent row starts with its name. The tile doubles as the expander for the
+// run/RunRow.tsx — a workflow run as a sidebar row. Same skeleton as an agent
+// row (AgentRow) so it reads as native, with one deliberate difference: a
+// persistent accent-tinted workflow tile where an agent row has its state
+// glyph, on the same edge. The tile doubles as the expander for the
 // run's live step agents — the workflow mark never disappears, the chevron is
 // revealed on hover (progressive disclosure, constant identity).
 
@@ -53,8 +53,8 @@ export function RunRow({
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
   const expanded = canExpand && (userExpanded ?? true);
   const stepChildren = deriveStepChildren(useRunAgents(run.id, expanded));
-  // Same left-spine vocabulary as an agent row: live → green, failed → danger,
-  // everything else (pending/done/canceled) → the faint idle grey.
+  // The left spine, as the step and sub-agent rows draw it: live → green,
+  // failed → danger, everything else (pending/done/canceled) → the faint grey.
   const railClass = working ? "run" : run.status === "failed" ? "err" : "idle";
   const age = formatAge(new Date(run.created_at).toISOString(), now);
 
