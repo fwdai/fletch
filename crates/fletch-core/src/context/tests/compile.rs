@@ -502,12 +502,21 @@ fn the_overview_sheds_low_ranked_charter_lines_to_meet_its_budget() {
     let shown = b.assertions.len();
     assert!(shown > 0 && shown < 300, "{shown} shown");
     assert_eq!(b.assertions[0].assertion.id, "c299", "newest first");
+    let kept = listed(&b);
+    assert!(kept > 0, "the charter leaves entities their share:\n{md}");
     assert!(
-        b.truncated[..300].iter().all(|id| id.starts_with('f')),
-        "every entity goes before a charter line"
+        b.truncated[..300 - kept]
+            .iter()
+            .all(|id| id.starts_with('f')),
+        "{:?}",
+        b.truncated
     );
     let dropped: Vec<String> = (0..300 - shown).map(|i| format!("c{i:03}")).collect();
-    assert_eq!(b.truncated[300..], dropped, "oldest dropped, lowest first");
+    assert_eq!(
+        b.truncated[300 - kept..],
+        dropped,
+        "oldest dropped, lowest first"
+    );
     let line = format!(
         "Truncated to fit the budget: {} decisions not shown; call context_get for the full set",
         300 - shown
@@ -547,6 +556,136 @@ fn the_charter_ranks_user_then_confirmed_then_newest() {
         ids(b.assertions.iter().map(|a| &a.assertion)),
         ["new", "old", "quoted", "user-prov", "ext"]
     );
+}
+
+/// A project shaped like the one the layer failed on: a vision and a hub
+/// (`workspace`) most of the product was decided about, a dozen modules
+/// anchored in the tree, fifty features each part of a module and serving
+/// the hub, seventy-two business decisions two to a feature, implementation
+/// detail on the modules and the hub — every text as long as agents write
+/// them. The overview's two-per-entity cap shows two of the vision's and the
+/// hub's records; a read serves them all.
+fn crowded() -> Graph {
+    let why = "Because the conversation settled it this way after weighing the options. ";
+    let record = |id: String, about: &str, statement: String, domain: Domain| {
+        let mut a = assertion(&id, &[about], &statement);
+        a.domain = domain;
+        a.rationale = why.repeat(4);
+        if domain == Domain::Implementation {
+            a.paths = vec![format!("src/{about}/{id}.rs")];
+        }
+        a
+    };
+    let mut v = vision("v");
+    v.summary = "The product in a paragraph. ".repeat(10);
+    let mut hub = entity("workspace", "workspace", EntityKind::Topic);
+    hub.paths = vec!["src/workspace".into()];
+    let mut entities = vec![v, hub];
+    let mut assertions = Vec::new();
+    let mut relations = Vec::new();
+    for i in 0..10 {
+        let s = format!("The product is sold to teams, never to one person, rule {i}");
+        assertions.push(record(format!("v{i:02}"), "v", s, Domain::Business));
+    }
+    for i in 0..20 {
+        let s = format!("The workspace keeps its navigation floating over the page, rule {i}");
+        assertions.push(record(format!("w{i:02}"), "workspace", s, Domain::Business));
+    }
+    for i in 0..6 {
+        let s = format!("The workspace shell renders its sidebar lazily, detail {i}");
+        assertions.push(record(
+            format!("wi{i}"),
+            "workspace",
+            s,
+            Domain::Implementation,
+        ));
+    }
+    for i in 0..12 {
+        let id = format!("m{i:02}");
+        let mut m = entity(&id, &format!("module-{i:02}"), EntityKind::Module);
+        m.summary = "What this module owns and where it stops. ".repeat(3);
+        m.paths = vec![format!("src/{id}")];
+        entities.push(m);
+        for j in 0..5 {
+            let s = format!("Module {i} keeps its state in a store of its own, detail {j}");
+            assertions.push(record(format!("{id}i{j}"), &id, s, Domain::Implementation));
+        }
+    }
+    for i in 0..50 {
+        let id = format!("f{i:02}");
+        let mut f = feature(&id, &format!("feature-{i:02}"));
+        f.summary = "What the user gets from this feature. ".repeat(3);
+        entities.push(f);
+        relations.push(link(&id, &format!("m{:02}", i % 12), Rel::PartOf));
+        relations.push(link(&id, "workspace", Rel::Serves));
+        for j in 0..if i < 36 { 2 } else { 0 } {
+            let s = format!("Feature {i} works the way the user asked for it, rule {j}");
+            assertions.push(record(format!("{id}b{j}"), &id, s, Domain::Business));
+        }
+    }
+    graph(entities, assertions, relations)
+}
+
+fn listed(b: &Bundle) -> usize {
+    b.entities
+        .iter()
+        .filter(|e| e.reason != EntryReason::Vision)
+        .count()
+}
+
+/// However many records there are, every read leaves the reader entities to
+/// name: the records are clipped to their share of the budget before
+/// entities go.
+#[test]
+fn a_crowded_project_still_serves_entities_to_name() {
+    let g = crowded();
+
+    let b = overview(&g, 0);
+    let md = render_markdown(&b);
+    assert!(
+        md.len() <= OVERVIEW_BUDGET_CHARS,
+        "{} chars:\n{md}",
+        md.len()
+    );
+    assert!(listed(&b) > 0, "the overview lists no entity:\n{md}");
+    assert!(md.contains("`module-"), "no module to name:\n{md}");
+    assert!(!b.assertions.is_empty(), "the charter is gone:\n{md}");
+    assert!(md.contains("decisions not shown"), "{md}");
+
+    for (what, q) in [
+        ("no args", CompileQuery::default()),
+        (
+            "paths",
+            CompileQuery {
+                paths: vec!["src/workspace/shell.rs".into()],
+                ..Default::default()
+            },
+        ),
+        (
+            "query",
+            CompileQuery {
+                query: Some("workspace navigation".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            "a feature by name",
+            CompileQuery {
+                entities: vec!["feature-03".into()],
+                ..Default::default()
+            },
+        ),
+    ] {
+        let b = compile(&g, &q, None);
+        let md = render_markdown(&b);
+        assert!(
+            md.len() <= DEFAULT_BUDGET_CHARS,
+            "{what}: {} chars:\n{md}",
+            md.len()
+        );
+        assert!(listed(&b) > 0, "{what}: no entity served:\n{md}");
+        assert!(!b.assertions.is_empty(), "{what}: no record served:\n{md}");
+    }
 }
 
 #[test]

@@ -234,8 +234,13 @@ opened.
   matched by text): the map and a neighbour carry business and
   architectural heads alone, and the map says how many records it left out.
   Before this rule the map of a project a month old overflowed its budget
-  on one entity's detail and showed no map at all. Budgeted at 12k chars;
-  the vision and warnings are never dropped.
+  on one entity's detail and showed no map at all. Budgeted at 12k chars:
+  while the records fill more than half of it they give way first, the
+  lowest-ranked entity's first and with a "decisions not shown" warning,
+  then entities do; the vision and warnings are never dropped. Dropping
+  entities alone once served a crowded project's map, paths and query reads
+  with no entity at all: the one decided about most went last, and its
+  records took every other entity with them.
 - **Staleness** is computed at read time, never stored: `compile` takes the
   reader's checkout (the workspace's primary checkout for `context_get`, the
   project's primary repo for the Preview tab) and warns once per served path
@@ -255,9 +260,11 @@ opened.
   by kind as `slug ("name")`. Implementation-domain records never ride at
   spawn: across the dogfood projects they were two thirds of the store and
   the part that goes stale, and a targeted `context_get` serves them. It
-  goes through `compile`'s ranking and budget loop and `render_markdown`;
-  the vision is never dropped and the charter only after every other entity,
-  and a truncation warning tells the agent `context_get` has more. The
+  goes through `compile`'s ranking and budget loop and `render_markdown`:
+  the charter is clipped to half the budget before any entity is dropped
+  (dropped last, it once filled the whole overview and left an agent no slug
+  to name), the vision is never dropped, and a truncation warning tells the
+  agent `context_get` has more. The
   Context tab's preview shows it verbatim (`CompileQuery.overview`). The
   extractor still reads the plain index (`render_index`).
 - Every read is logged (`reads`: query, what was served, what was asked for

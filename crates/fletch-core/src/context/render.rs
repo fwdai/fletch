@@ -160,6 +160,15 @@ fn legend_line(e: &Entity) -> String {
     line
 }
 
+/// The length of the decisions / constraints / facts sections
+/// [`render_markdown`] writes for `bundle`: what the budget loop weighs
+/// against the records' share.
+pub fn assertions_len(bundle: &Bundle) -> usize {
+    let mut out = String::new();
+    push_assertions(&mut out, bundle);
+    out.len()
+}
+
 fn push_assertions(out: &mut String, bundle: &Bundle) {
     for kind in ASSERTION_KINDS {
         let of_kind: Vec<&BundleAssertion> = bundle

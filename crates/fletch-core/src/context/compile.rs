@@ -20,9 +20,11 @@
 //!    among heads, and `has_history`. With `include_history`, attach
 //!    predecessors newest first.
 //! 4. Rank entities (named/path > query > neighbour; then edge count, then
-//!    recency) and drop from the bottom until the rendered size fits
-//!    `budget_chars`; the vision and the warnings are never dropped.
-//!    Dropped ids go to `truncated`.
+//!    recency) and fit the rendered size to `budget_chars` ([`fit`]): the
+//!    assertions, lowest-ranked entity's first, give way while they fill more
+//!    than their share of the budget, then entities from the bottom; the
+//!    vision and the warnings are never dropped. What went goes to
+//!    `truncated`.
 //! 5. `warnings`: human-readable lines for contradictions, provisional
 //!    decisions, misses, and — given the reader's checkout — every path
 //!    anchor of what is served that the checkout does not have.
@@ -38,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::model::*;
-use super::render::render_markdown;
+use super::render::{assertions_len, render_markdown};
 use super::resolve::{self, is_live};
 use super::{DEFAULT_BUDGET_CHARS, OVERVIEW_BUDGET_CHARS};
 
@@ -90,7 +92,8 @@ pub fn compile(graph: &Graph, query: &CompileQuery, checkout: Option<&Path>) -> 
         0 => DEFAULT_BUDGET_CHARS,
         n => n,
     };
-    fit(ranked, 0, budget, |ranked, truncated, _| {
+    let sheddable = served_heads(graph, is_map, &ranked).0.len();
+    fit(ranked, sheddable, budget, |ranked, truncated, kept| {
         assemble(
             graph,
             query,
@@ -98,6 +101,7 @@ pub fn compile(graph: &Graph, query: &CompileQuery, checkout: Option<&Path>) -> 
             ranked,
             &misses,
             truncated,
+            kept,
             missing.as_ref(),
         )
     })
@@ -117,9 +121,10 @@ const CHARTER_PER_ENTITY: usize = 2;
 /// a targeted read. Entities the extractor minted are left out until
 /// something else revised them: model output never writes itself into the
 /// next model's instructions. Fitted to `budget_chars` (0 means
-/// [`OVERVIEW_BUDGET_CHARS`]) by the loop [`compile`] uses. The vision is
-/// never dropped; the charter goes only once every other entity has,
-/// lowest-ranked first, so the overview meets its budget however many lines
+/// [`OVERVIEW_BUDGET_CHARS`]) by the loop [`compile`] uses: the charter is
+/// clipped to its share of the budget, lowest-ranked lines first, before
+/// entities are dropped, so an agent always gets slugs to name; the vision
+/// is never dropped, and the overview meets its budget however many lines
 /// there are.
 pub fn overview(graph: &Graph, budget_chars: usize) -> Bundle {
     let mut entries = Entries::default();
@@ -159,11 +164,7 @@ pub fn overview(graph: &Graph, budget_chars: usize) -> Bundle {
                 .collect();
             let mut warnings = warnings(graph, shown, &contradictions, &[], truncated);
             if !shed.is_empty() {
-                warnings.push(format!(
-                    "Truncated to fit the budget: {} decisions not shown; \
-                     call context_get for the full set",
-                    shed.len()
-                ));
+                warnings.push(not_shown(shed.len(), "call context_get for the full set"));
             }
             Bundle {
                 project_id: graph.project_id.clone(),
@@ -223,16 +224,25 @@ fn per_entity(ranked: Vec<&Assertion>, cap: usize) -> Vec<&Assertion> {
         .collect()
 }
 
-/// Drops the lowest-ranked entity until the rendered bundle fits `budget`;
-/// the vision is never dropped. Dropped ids go to `truncated`. Once only the
-/// vision is left, `build` is asked to keep one fewer of its `sheddable`
-/// lower-priority items per pass (the overview's constraints), down to none.
+/// The percentage of a budget the records may fill while there are entities
+/// left to drop. Past it the records give way first, so however many there
+/// are, the reader is left entities to name.
+const RECORDS_SHARE_PERCENT: usize = 50;
+
+/// Fits the bundle `build` makes to `budget`. Two things give: the ranked
+/// entities, the lowest dropped first (never the vision; dropped ids go to
+/// `truncated`), and the records, `build` being asked to keep one fewer of
+/// its `sheddable` ones per pass, lowest-ranked first. While the records
+/// fill more than [`RECORDS_SHARE_PERCENT`] of the budget they give way;
+/// then entities do; once only the vision is left, the records again, down
+/// to none.
 fn fit<'a>(
     mut ranked: Vec<(&'a Entity, EntryReason)>,
     sheddable: usize,
     budget: usize,
     build: impl Fn(&[(&'a Entity, EntryReason)], &[Id], usize) -> Bundle,
 ) -> Bundle {
+    let share = budget * RECORDS_SHARE_PERCENT / 100;
     let mut truncated = Vec::new();
     let mut kept = sheddable;
     loop {
@@ -240,12 +250,14 @@ fn fit<'a>(
         if render_markdown(&bundle).len() <= budget {
             return bundle;
         }
+        let shown = bundle.assertions.len();
         match ranked.last() {
+            _ if shown > 0 && assertions_len(&bundle) > share => kept = shown - 1,
             Some((e, reason)) if *reason != EntryReason::Vision => {
                 truncated.push(e.id.clone());
                 ranked.pop();
             }
-            _ if kept > 0 => kept -= 1,
+            _ if shown > 0 => kept = shown - 1,
             _ => return bundle,
         }
     }
@@ -522,22 +534,22 @@ fn path_overlaps(a: &str, b: &str) -> bool {
 // ---------------------------------------------------------------------------
 // Assembly
 
-#[allow(clippy::too_many_arguments)]
-fn assemble(
-    graph: &Graph,
-    query: &CompileQuery,
+/// The heads a read serves about `ranked`, in its order (each entity's in
+/// [`charter_rank`] order), each once; and, for the map, the ids of the
+/// implementation-level ones it leaves out.
+fn served_heads<'a>(
+    graph: &'a Graph,
     map: bool,
     ranked: &[(&Entity, EntryReason)],
-    misses: &[String],
-    truncated: &[Id],
-    missing: Option<&HashSet<String>>,
-) -> Bundle {
+) -> (Vec<&'a Assertion>, HashSet<&'a str>) {
     let mut heads: Vec<&Assertion> = Vec::new();
     // By id: a record about several entities is met once per entity.
     let mut detail_left_out: HashSet<&str> = HashSet::new();
     for (e, reason) in ranked {
         let targeted = !map && *reason != EntryReason::Neighbour;
-        for a in heads_about(graph, &e.id) {
+        let mut about = heads_about(graph, &e.id);
+        about.sort_by_key(|a| charter_rank(a));
+        for a in about {
             if heads.iter().any(|h| h.id == a.id) {
                 continue;
             }
@@ -548,8 +560,31 @@ fn assemble(
             }
         }
     }
+    (heads, detail_left_out)
+}
+
+/// The bundle for `ranked`, serving the first `kept` of its heads.
+#[allow(clippy::too_many_arguments)]
+fn assemble(
+    graph: &Graph,
+    query: &CompileQuery,
+    map: bool,
+    ranked: &[(&Entity, EntryReason)],
+    misses: &[String],
+    truncated: &[Id],
+    kept: usize,
+    missing: Option<&HashSet<String>>,
+) -> Bundle {
+    let (mut heads, detail_left_out) = served_heads(graph, map, ranked);
+    let shed = heads.split_off(kept.min(heads.len()));
     let (assertions, contradictions) = bundle_assertions(graph, &heads, query.include_history);
     let mut warnings = warnings(graph, &assertions, &contradictions, misses, truncated);
+    if !shed.is_empty() {
+        warnings.push(not_shown(
+            shed.len(),
+            "name one entity at a time to read the rest",
+        ));
+    }
     if !detail_left_out.is_empty() {
         warnings.push(format!(
             "{} implementation-level record(s) not in the map; \
@@ -569,7 +604,11 @@ fn assemble(
         contradictions,
         misses: misses.to_vec(),
         warnings,
-        truncated: truncated.to_vec(),
+        truncated: truncated
+            .iter()
+            .cloned()
+            .chain(shed.iter().rev().map(|a| a.id.clone()))
+            .collect(),
     }
 }
 
@@ -690,6 +729,11 @@ fn warnings(
         ));
     }
     out
+}
+
+/// The warning for `count` records the budget left out, and how to read them.
+fn not_shown(count: usize, how: &str) -> String {
+    format!("Truncated to fit the budget: {count} decisions not shown; {how}")
 }
 
 /// One line per served anchor in `missing`: the code it pointed at has moved
