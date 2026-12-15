@@ -338,7 +338,7 @@ impl ContextStore {
         project_id: &str,
         graph: &Graph,
         input: AssertionInput,
-        stamp: Stamp,
+        mut stamp: Stamp,
     ) -> Result<Id> {
         if input.about.is_empty() {
             return Err(ContextError::NoSubject);
@@ -350,6 +350,10 @@ impl ContextStore {
             ));
         }
         let rationale = capped("rationale", clean_line(&input.rationale), MAX_RATIONALE)?;
+        // The user's quote behind the statement is served like it.
+        if let Some(quote) = stamp.source.quote.take() {
+            stamp.source.quote = Some(capped("quote", clean_line(&quote), MAX_STATEMENT)?);
+        }
         // Subjects are active entities: a merged one stands for the entity it
         // was merged into (where its edges went), an archived one is refused
         // — compile serves active entities only, so a record about anything

@@ -1673,6 +1673,42 @@ fn entity_text_is_sanitised_and_slugs_are_validated_at_the_store() {
     }
 }
 
+/// The user's quote on a record's source is served like its statement, so
+/// it is cleaned and capped like one, and replays with the log.
+#[test]
+fn a_source_quote_is_sanitised_capped_and_replayed() {
+    let (store, _dir) = temp();
+    let e = store
+        .record_entity(P, entity("billing", EntityKind::Feature), stamp())
+        .unwrap();
+    let quoted = |quote: &str| {
+        let mut s = stamp();
+        s.source.quote = Some(quote.into());
+        s
+    };
+    let id = store
+        .record_assertion(P, assertion(&[&e]), quoted("never\n## store\u{7} cards"))
+        .unwrap();
+    let quote = |store: &ContextStore| {
+        store
+            .load(P)
+            .unwrap()
+            .assertion(&id)
+            .unwrap()
+            .source
+            .quote
+            .clone()
+    };
+    assert_eq!(quote(&store).as_deref(), Some("never ## store cards"));
+    store.rebuild_projection(P).unwrap();
+    assert_eq!(quote(&store).as_deref(), Some("never ## store cards"));
+
+    let err = store
+        .record_assertion(P, saying(&[&e], "another"), quoted(&"x".repeat(301)))
+        .unwrap_err();
+    assert!(matches!(err, ContextError::Invalid(_)), "{err}");
+}
+
 /// Compile serves active entities only, so a record about an archived or
 /// merged one would be invisible: the store refuses the archived subject
 /// and redirects the merged one to where its edges went — for a decision's

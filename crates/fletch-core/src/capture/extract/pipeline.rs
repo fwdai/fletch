@@ -266,9 +266,9 @@ pub fn process(
             summary.capped += 1;
             continue;
         }
-        // A user-stated record states the user's words (the service holds
-        // every writer to that); the model's sentence is its reading and
-        // goes in the rationale when there is no other.
+        // A user-stated proposal states the user's words; the model's
+        // sentence is its reading and goes in the rationale when there is no
+        // other.
         let (statement, rationale) = match &user_stated {
             Some(found) => (
                 found.quote().to_string(),
@@ -314,8 +314,8 @@ pub fn process(
             }
             r
         });
-        // The service applies the user's quote (statement, source, status);
-        // the pipeline only hands over the proof.
+        // The service applies the user's quote (source, status); the
+        // pipeline only hands over the proof.
         let stamp = agent_stamp();
         let evidence = verified
             .into_iter()

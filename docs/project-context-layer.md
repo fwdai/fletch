@@ -94,8 +94,8 @@ required reasoning), `contradicts` (assertion ↔ assertion), `relates`
 `settings`), `seq` (per-host monotonic, computed in the write transaction),
 `recorded_at`, `author` (`user · agent · extractor · ingester` + agent id and
 provider), `source` (`user_turn · agent_turn · pr · review_thread · roadmap ·
-workflow · ui · repo` + reference), `provenance` (workspace, branch, commit,
-session, turn).
+workflow · ui · repo` + reference, and for a `user_turn` the verified
+quote), `provenance` (workspace, branch, commit, session, turn).
 
 **Project identity** — events are keyed by a *context* project id minted into
 `project_settings` (`context.id`), never the host-local `projects.id`, so a
@@ -303,17 +303,24 @@ Stored context is untrusted data wherever it is rendered, and the store is
 the one place that makes it safe: every entity and assertion write validates
 the slug (`[a-z0-9][a-z0-9._-]*`, ≤ 64), strips control characters and
 collapses whitespace in every text field, and caps lengths (name 120,
-summary 600, statement 300, rationale 1000) — whichever writer it came
-from. The spawn-time overview quotes names and leaves out entities the
-extractor minted until something else revised them, and the instruction
-block fences it and says it is data, not instructions.
+summary 600, statement and its user quote 300, rationale 1000) — whichever
+writer it came from. The spawn-time overview quotes names and leaves out
+entities the extractor minted until something else revised them, and the
+instruction block fences it and says it is data, not instructions.
 
 Trust is decided in one place too: `context::trust` finds the quoted words
 verbatim in a user turn of that workspace (`find_user_quote`), and the
-service turns that proof into the record — *the quote is the statement*,
-the source is the user's turn, the status confirmed. A writer's own
-sentence cannot ride on a user's quote: if it differs it is refused, and a
-reading of the quote belongs in the rationale. Only the service can mint a
+service turns that proof into the record — the source is the user's turn
+with the quote on it (`Source.quote`, in the event's JSON like the rest of
+the stamp), the status confirmed, and the statement the writer's own
+sentence, one that names its subject and stands without the conversation
+(the quote itself when the writer gives none). The quote is the proof, not
+the statement: records that stated the bare quote ("I'd go with
+workspace") ranked first in the overview and said nothing to an agent who
+never saw the conversation. `context_get` prints the quote after a
+statement in other words; the overview prints the statement alone. The
+extractor still proposes the user's words as the statement, its own
+sentence as the rationale. Only the service can mint a
 `user_turn` source; a record from an agent's or a model's turn is provisional
 whatever the writer asked for. Tests
 grep the crate to keep both rules: no other `user_turn` construction, and no

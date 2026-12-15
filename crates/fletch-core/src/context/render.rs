@@ -1,7 +1,8 @@
 //! Rendering a [`Bundle`] as the markdown an agent reads. Order: Vision ·
 //! Entities and their relations · Decisions / constraints / facts grouped by
 //! domain (adopted, then rejected) · History (if requested) · Warnings.
-//! Provisional and contradicted assertions are marked inline, never dropped.
+//! Provisional and contradicted assertions are marked inline, never dropped;
+//! a statement resting on a user quote in other words carries the quote.
 //!
 //! An overview bundle (`compile::overview`) renders as the section every
 //! agent's instructions carry at spawn: Vision · the charter (decisions,
@@ -15,6 +16,7 @@
 //! revised it: model output never feeds itself back.
 
 use super::model::*;
+use super::trust::normalise;
 
 /// Characters of a module's summary its legend line keeps.
 const LEGEND_SUMMARY_CHARS: usize = 140;
@@ -229,10 +231,19 @@ fn assertion_line(bundle: &Bundle, b: &BundleAssertion) -> String {
     if !about.is_empty() {
         line.push_str(&format!(" (about: {})", about.join(", ")));
     }
-    // The overview keeps constraints to their statement: they are never
-    // dropped, so they must stay thin; `context_get` carries the why.
+    // The overview keeps the charter to its statements, so more of it fits;
+    // `context_get` carries the why.
     if !bundle.overview && !a.rationale.is_empty() {
         line.push_str(&format!(" — {}", a.rationale));
+    }
+    // The user's words behind a statement written in other words: its proof.
+    let proof = a
+        .source
+        .quote
+        .as_deref()
+        .filter(|q| !bundle.overview && normalise(q) != normalise(&a.statement));
+    if let Some(quote) = proof {
+        line.push_str(&format!(" — the user said: {}", quoted(quote)));
     }
     if b.flags.provisional {
         line.push_str(" _(provisional)_");

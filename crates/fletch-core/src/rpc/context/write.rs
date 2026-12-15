@@ -136,10 +136,14 @@ impl ContextDispatcher {
         user: Option<trust::UserStated>,
         stamp: Stamp,
     ) -> Result<Value, String> {
-        // With a user quote the quote is the statement (the service enforces
-        // it); the agent may leave `statement` out.
-        let statement = match (&user, a.statement.trim()) {
-            (Some(found), "") => text("user_quote", found.quote(), MAX_STATEMENT)?,
+        // A user quote is held to the statement's limit; with `statement`
+        // left out, the quote is the statement.
+        let quote = user
+            .as_ref()
+            .map(|found| text("user_quote", found.quote(), MAX_STATEMENT))
+            .transpose()?;
+        let statement = match (quote, a.statement.trim()) {
+            (Some(quote), "") => quote,
             _ => text("statement", &a.statement, MAX_STATEMENT)?,
         };
         let rationale = text("rationale", &a.rationale, MAX_RATIONALE)?;

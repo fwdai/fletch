@@ -107,6 +107,31 @@ fn assertion_line_carries_slugs_flags_and_id() {
 }
 
 #[test]
+fn a_statement_in_other_words_carries_its_quote_outside_the_overview() {
+    let mut own = assertion("q1", &["f1"], "The port list collapses to an icon");
+    own.source.quote = Some("We should just collapse it to an icon".into());
+    let mut same = assertion("q2", &["f1"], "Keep it simple");
+    same.source.quote = Some("keep it simple.".into());
+    let b = Bundle {
+        assertions: vec![bundle_assertion(own), bundle_assertion(same)],
+        ..sample()
+    };
+    let md = render_markdown(&b);
+    assert!(md.contains(
+        "- [adopted] The port list collapses to an icon (about: `auth`) — the user said: \"We should just collapse it to an icon\" (id: q1)\n"
+    ), "{md}");
+    assert!(
+        md.contains("- [adopted] Keep it simple (about: `auth`) (id: q2)\n"),
+        "{md}"
+    );
+    let md = render_markdown(&Bundle {
+        overview: true,
+        ..b
+    });
+    assert!(!md.contains("the user said"), "{md}");
+}
+
+#[test]
 fn history_lines_nest_under_the_head() {
     let g = chain();
     let mut head = bundle_assertion(g.assertions[2].clone());
