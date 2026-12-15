@@ -31,20 +31,24 @@ reading docs to learn what the product is and why it is built this way.
 ### `context_record_decision` — write what was decided
 
 ```json
-{"op":"context_record_decision","args":{"kind":"constraint","domain":"architectural",
- "statement":"Payments never touch the main database","rationale":"PCI scope stays in one service",
- "about":["payments"],"user_quote":"payments must never touch the main database"}}
+{"op":"context_record_decision","args":{"kind":"decision","domain":"business",
+ "statement":"The roadmap's port list collapses to an icon","rationale":"The list crowded the roadmap header",
+ "about":["roadmap"],"user_quote":"We should just collapse it to an icon"}}
 ```
 
 - `kind` is `decision | constraint | fact` (default `decision`); `domain` is
   `business | architectural | implementation`; `stance` is `adopted` (default)
   or `rejected`; `about` names at least one entity by slug; `paths` anchors it
-  to code. Statement up to 300 characters, rationale up to 1000.
+  to code. Statement and `user_quote` up to 300 characters each, rationale up
+  to 1000.
+- Write the `statement` for a reader who never saw this conversation: it
+  names its subject and stands on its own ("The roadmap's port list
+  collapses to an icon", not "We should just collapse it to an icon").
 - When the **user** states a constraint, a decision, or a fact about the
-  business, pass `user_quote`: their words, verbatim. Fletch checks the quote
-  against the user's own messages in this workspace; a match records *the
-  quote itself* as the statement, confirmed as the user's (leave `statement`
-  out, put your reading in `rationale`); a miss refuses the call. Never
+  business, write that statement and pass their words, verbatim, in
+  `user_quote` as its proof. Fletch checks the quote against the user's own
+  messages in this workspace: a match records your statement confirmed as
+  the user's, with the quote kept beside it; a miss refuses the call. Never
   paraphrase into `user_quote` and never put your own words there.
 - In a workspace with several checkouts, say which one a decision is about
   with `repo` (the checkout's folder name): it is settled by that repo's PR.

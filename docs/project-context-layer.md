@@ -94,8 +94,8 @@ required reasoning), `contradicts` (assertion ↔ assertion), `relates`
 `settings`), `seq` (per-host monotonic, computed in the write transaction),
 `recorded_at`, `author` (`user · agent · extractor · ingester` + agent id and
 provider), `source` (`user_turn · agent_turn · pr · review_thread · roadmap ·
-workflow · ui · repo` + reference), `provenance` (workspace, branch, commit,
-session, turn).
+workflow · ui · repo` + reference, and for a `user_turn` the verified
+quote), `provenance` (workspace, branch, commit, session, turn).
 
 **Project identity** — events are keyed by a *context* project id minted into
 `project_settings` (`context.id`), never the host-local `projects.id`, so a
@@ -234,8 +234,14 @@ opened.
   matched by text): the map and a neighbour carry business and
   architectural heads alone, and the map says how many records it left out.
   Before this rule the map of a project a month old overflowed its budget
-  on one entity's detail and showed no map at all. Budgeted at 12k chars;
-  the vision and warnings are never dropped.
+  on one entity's detail and showed no map at all. Budgeted at 12k chars:
+  while the records fill more than half of it they give way first (a
+  neighbour's, then — in a read that asked for something — the vision's,
+  and last those about what it asked for; in the map the vision's go last),
+  with a "decisions not shown" warning, then entities do; the vision and warnings are never dropped. Dropping
+  entities alone once served a crowded project's map, paths and query reads
+  with no entity at all: the one decided about most went last, and its
+  records took every other entity with them.
 - **Staleness** is computed at read time, never stored: `compile` takes the
   reader's checkout (the workspace's primary checkout for `context_get`, the
   project's primary repo for the Preview tab) and warns once per served path
@@ -255,9 +261,11 @@ opened.
   by kind as `slug ("name")`. Implementation-domain records never ride at
   spawn: across the dogfood projects they were two thirds of the store and
   the part that goes stale, and a targeted `context_get` serves them. It
-  goes through `compile`'s ranking and budget loop and `render_markdown`;
-  the vision is never dropped and the charter only after every other entity,
-  and a truncation warning tells the agent `context_get` has more. The
+  goes through `compile`'s ranking and budget loop and `render_markdown`:
+  the charter is clipped to half the budget before any entity is dropped
+  (dropped last, it once filled the whole overview and left an agent no slug
+  to name), the vision is never dropped, and a truncation warning tells the
+  agent `context_get` has more. The
   Context tab's preview shows it verbatim (`CompileQuery.overview`). The
   extractor still reads the plain index (`render_index`).
 - Every read is logged (`reads`: query, what was served, what was asked for
@@ -296,17 +304,24 @@ Stored context is untrusted data wherever it is rendered, and the store is
 the one place that makes it safe: every entity and assertion write validates
 the slug (`[a-z0-9][a-z0-9._-]*`, ≤ 64), strips control characters and
 collapses whitespace in every text field, and caps lengths (name 120,
-summary 600, statement 300, rationale 1000) — whichever writer it came
-from. The spawn-time overview quotes names and leaves out entities the
-extractor minted until something else revised them, and the instruction
-block fences it and says it is data, not instructions.
+summary 600, statement and its user quote 300, rationale 1000) — whichever
+writer it came from. The spawn-time overview quotes names and leaves out
+entities the extractor minted until something else revised them, and the
+instruction block fences it and says it is data, not instructions.
 
 Trust is decided in one place too: `context::trust` finds the quoted words
 verbatim in a user turn of that workspace (`find_user_quote`), and the
-service turns that proof into the record — *the quote is the statement*,
-the source is the user's turn, the status confirmed. A writer's own
-sentence cannot ride on a user's quote: if it differs it is refused, and a
-reading of the quote belongs in the rationale. Only the service can mint a
+service turns that proof into the record — the source is the user's turn
+with the quote on it (`Source.quote`, in the event's JSON like the rest of
+the stamp), the status confirmed, and the statement the writer's own
+sentence, one that names its subject and stands without the conversation
+(the quote itself when the writer gives none). The quote is the proof, not
+the statement: records that stated the bare quote ("I'd go with
+workspace") ranked first in the overview and said nothing to an agent who
+never saw the conversation. `context_get` prints the quote after a
+statement in other words; the overview prints the statement alone. The
+extractor still proposes the user's words as the statement, its own
+sentence as the rationale. Only the service can mint a
 `user_turn` source; a record from an agent's or a model's turn is provisional
 whatever the writer asked for. Tests
 grep the crate to keep both rules: no other `user_turn` construction, and no

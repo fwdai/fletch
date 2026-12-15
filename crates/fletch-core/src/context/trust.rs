@@ -18,8 +18,9 @@ pub struct UserTurnText {
     pub text: String,
 }
 
-/// Proof that a quote was found in a user turn, carrying the quote: the only
-/// statement a user-stated record may have. Constructible only here.
+/// Proof that a quote was found in a user turn, carrying the quote: the
+/// evidence a user-stated record keeps, and its statement when the writer
+/// gives none. Constructible only here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserStated {
     turn_id: String,
@@ -31,17 +32,19 @@ impl UserStated {
         &self.turn_id
     }
 
-    /// The user's words, as quoted — what the record will state.
+    /// The user's words, as quoted.
     pub fn quote(&self) -> &str {
         &self.quote
     }
 
-    /// The source a user-stated record carries. Visible to the service and
-    /// the store only: a writer hands over the proof, not the source.
+    /// The source a user-stated record carries: the turn and the quote
+    /// found in it. Visible to the service and the store only: a writer
+    /// hands over the proof, not the source.
     pub(super) fn source(&self) -> Source {
         Source {
             kind: SourceKind::UserTurn,
             reference: Some(self.turn_id.clone()),
+            quote: Some(self.quote.clone()),
         }
     }
 }
@@ -123,6 +126,10 @@ mod tests {
         assert_eq!(found.turn_id(), "t2");
         assert_eq!(found.source().kind, SourceKind::UserTurn);
         assert_eq!(found.source().reference.as_deref(), Some("t2"));
+        assert_eq!(
+            found.source().quote.as_deref(),
+            Some("never store tokens in local storage")
+        );
     }
 
     #[test]

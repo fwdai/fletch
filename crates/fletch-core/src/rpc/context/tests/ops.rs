@@ -227,6 +227,10 @@ async fn the_user_s_word_lands_confirmed_and_the_agent_s_provisional() {
     assert_eq!(user.statement, "Never store card numbers, anywhere");
     assert_eq!(user.source.kind, SourceKind::UserTurn);
     assert_eq!(user.source.reference.as_deref(), Some("t1"));
+    assert_eq!(
+        user.source.quote.as_deref(),
+        Some("Never store card numbers, anywhere")
+    );
     assert_eq!(user.author.kind, AuthorKind::Agent);
     let agent = graph.assertion(agent["id"].as_str().unwrap()).unwrap();
     assert_eq!(agent.status, AssertionStatus::Provisional);
@@ -396,30 +400,57 @@ async fn link_and_unlink_resolve_slugs() {
     );
 }
 
+/// The agent's statement names its subject and stands on its own; the
+/// user's words, verified, are kept as its proof, and the record is the
+/// user's all the same. What is printed is the statement.
 #[tokio::test]
-async fn a_quote_cannot_carry_the_agent_s_own_statement() {
+async fn a_self_contained_statement_keeps_the_user_s_quote_as_proof() {
     let (d, _dir) = dispatcher();
     seed_session(&d);
-    user_said(&d, "t1", "Please don't change the login flow this sprint.");
-    entity(&d, "auth").await;
+    user_said(&d, "t1", "Honestly? We should just collapse it to an icon.");
+    entity(&d, "roadmap").await;
 
-    // A real quote next to a sentence the user never said: refused, nothing
-    // written. A restatement of the quote itself is fine.
-    let mut args = decision("auth", "Use JWT for authentication");
-    args["user_quote"] = json!("don't change the login flow");
-    let e = error(&call(&d, "context_record_decision", args).await);
-    assert!(e.contains("the user's words"), "{e}");
-    assert!(graph(&d).assertions.is_empty());
-
-    let mut args = decision("auth", "Don't change the login flow");
-    args["user_quote"] = json!("don't change the login flow");
+    let mut args = decision("roadmap", "The roadmap's port list collapses to an icon");
+    args["domain"] = json!("business");
+    args["user_quote"] = json!("We should just collapse it to an icon");
     let ok = payload(&call(&d, "context_record_decision", args).await);
     assert_eq!(ok["status"], "confirmed");
     let g = graph(&d);
+    let a = g.assertion(ok["id"].as_str().unwrap()).unwrap();
+    assert_eq!(a.statement, "The roadmap's port list collapses to an icon");
+    assert_eq!(a.status, AssertionStatus::Confirmed);
+    assert_eq!(a.source.kind, SourceKind::UserTurn);
+    assert_eq!(a.source.reference.as_deref(), Some("t1"));
     assert_eq!(
-        g.assertion(ok["id"].as_str().unwrap()).unwrap().statement,
-        "don't change the login flow"
+        a.source.quote.as_deref(),
+        Some("We should just collapse it to an icon")
     );
+
+    let served = call(&d, "context_get", json!({ "entities": ["roadmap"] }))
+        .await
+        .stdout
+        .unwrap();
+    assert!(
+        served.contains(
+            "- [adopted] The roadmap's port list collapses to an icon (about: `roadmap`) — because \
+             — the user said: \"We should just collapse it to an icon\" (id: "
+        ),
+        "{served}"
+    );
+    let overview = render::render_markdown(&compile::overview(&g, 0));
+    assert!(
+        overview.contains("The roadmap's port list collapses to an icon (about: `roadmap`) (id: "),
+        "{overview}"
+    );
+    assert!(!overview.contains("collapse it"), "{overview}");
+
+    // The quote is held to the statement's limit, whatever the statement.
+    let long = format!("Keep the roadmap {}", "very ".repeat(60));
+    user_said(&d, "t2", &long);
+    let mut args = decision("roadmap", "The roadmap stays");
+    args["user_quote"] = json!(long);
+    let e = error(&call(&d, "context_record_decision", args).await);
+    assert!(e.contains("`user_quote`") && e.contains("300"), "{e}");
 }
 
 #[tokio::test]

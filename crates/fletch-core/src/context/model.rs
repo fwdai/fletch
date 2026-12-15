@@ -164,11 +164,20 @@ pub struct Source {
     /// the origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    /// The words at the origin a record rests on: for a `user_turn`, the
+    /// user's quote found there — the proof behind a statement in the
+    /// writer's own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
 }
 
 impl Source {
     pub fn new(kind: SourceKind, reference: Option<String>) -> Self {
-        Self { kind, reference }
+        Self {
+            kind,
+            reference,
+            quote: None,
+        }
     }
 
     pub fn ui() -> Self {
@@ -584,8 +593,8 @@ pub struct Bundle {
     /// Entry references that matched nothing — the coverage signal.
     pub misses: Vec<String>,
     pub warnings: Vec<String>,
-    /// Entities dropped to fit the budget, lowest-ranked first; then, in an
-    /// overview that still did not fit, the constraints dropped, likewise.
+    /// Entities dropped to fit the budget, lowest-ranked first; then the
+    /// assertions left out to fit it, likewise.
     pub truncated: Vec<Id>,
 }
 
@@ -677,13 +686,14 @@ pub enum ProposalPayload {
 /// What a writer hands to `ContextService::record_decision`: the assertion,
 /// how the writer says it relates to what is already recorded (if it says),
 /// the evidence and pending subjects a held proposal keeps, and — when the
-/// user said it — the verified quote, which *becomes* the statement: a quote
-/// proves the user's words, never a writer's paraphrase of them.
+/// user said it — the verified quote, kept on the record as the proof of
+/// its statement (and the statement itself when the writer gives none).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub input: AssertionInput,
-    /// Set only by `trust::find_user_quote`. The service replaces
-    /// `input.statement` with the quote and stamps the `user_turn` source.
+    /// Set only by `trust::find_user_quote`. The service stamps the
+    /// `user_turn` source carrying the quote, and states the quote when
+    /// `input.statement` is empty.
     pub user: Option<super::trust::UserStated>,
     /// An explicit relation from the writer (an agent's `supersedes`, the
     /// extractor's model relation). `None` means "the store decides".

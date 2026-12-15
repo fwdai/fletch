@@ -158,12 +158,13 @@ impl ContextService {
     /// Record an assertion under the one write policy ([`Landing`]).
     ///
     /// Trust is applied here, once, for every writer: a candidate with a
-    /// verified user quote *states that quote* — the writer's own statement
-    /// is refused if it differs, its reading belongs in the rationale — and
-    /// carries the `user_turn` source, confirmed. Without one, the record is
-    /// confirmed only when its source is one a person stood behind (the UI,
-    /// a merged PR); an agent's or a model's turn is provisional whatever the
-    /// writer asked for.
+    /// verified user quote carries the `user_turn` source with the quote on
+    /// it, confirmed. Its statement is the writer's — a sentence that names
+    /// its subject and stands without the conversation — or, when the writer
+    /// gives none, the quote itself. Without one, the record is confirmed
+    /// only when its source is one a person stood behind (the UI, a merged
+    /// PR); an agent's or a model's turn is provisional whatever the writer
+    /// asked for.
     pub fn record_decision(
         &self,
         project: &Project,
@@ -172,17 +173,9 @@ impl ContextService {
     ) -> Result<Landing> {
         match candidate.user.take() {
             Some(found) => {
-                let statement = candidate.input.statement.trim();
-                if !statement.is_empty()
-                    && trust::normalise(statement) != trust::normalise(found.quote())
-                {
-                    return Err(ContextError::Invalid(
-                        "a user-stated record states the user's words: leave `statement` out (or \
-                         equal to the quote) and put your reading in `rationale`"
-                            .into(),
-                    ));
+                if candidate.input.statement.trim().is_empty() {
+                    candidate.input.statement = found.quote().to_string();
                 }
-                candidate.input.statement = found.quote().to_string();
                 candidate.input.status = AssertionStatus::Confirmed;
                 stamp.source = found.source();
             }
