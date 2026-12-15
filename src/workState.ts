@@ -21,17 +21,18 @@
 // with another about a workspace.
 
 import type { AgentRecord, PrStatus } from "@/api";
-import { isAgentBusy } from "@/helpers";
+import { agentRecord, isAgentBusy } from "@/helpers";
 import { type AppState, useAppStore } from "@/store";
 import { prSnapshot } from "@/util/prState";
 
 export type WorkState = "needs-you" | "working" | "ready" | "shipped" | "idle";
 
-/** The states in the order a list shows them: what is the user's first. */
+/** The states in the order a list shows them: what is the user's first, and a
+ *  pull request to check is the user's move as much as a question is. */
 export const WORK_STATES: readonly WorkState[] = [
   "needs-you",
-  "working",
   "ready",
+  "working",
   "shipped",
   "idle",
 ];
@@ -72,13 +73,21 @@ export function workState(w: WorkInput): WorkState {
 
 /** [`workState`] for a live agent, read from the store. `building` is the one
  *  input the store does not hold: whether a roadmap item names this agent as
- *  its builder. */
+ *  its builder.
+ *
+ *  Every input is the store's current word: the record is looked up again
+ *  rather than trusted from the caller, who may hold an older one, and a live
+ *  pull-request state wins even when it is `null` — the host's confirmation
+ *  that there is none — so the record's snapshot fills in only for a checkout
+ *  never read. */
 export function agentWorkState(s: AppState, agent: AgentRecord, building = false): WorkState {
-  const pr = s.prStates[agent.id] ?? prSnapshot(agent.repos[0]);
+  const current = agentRecord(s, agent.id) ?? agent;
+  const live = s.prStates[agent.id];
+  const pr = live !== undefined ? live : prSnapshot(current.repos[0]);
   return workState({
-    busy: isAgentBusy(s, agent.id, agent.status),
+    busy: isAgentBusy(s, agent.id, current.status),
     asking: Object.keys(s.pendingToolUse[agent.id] ?? {}).length > 0,
-    failed: agent.status === "error",
+    failed: current.status === "error",
     unseen: s.unseenResults[agent.id] === true,
     building,
     pr: pr?.state ?? null,

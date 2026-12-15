@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { type WorkInput, workState } from "./workState";
+import type { AgentRecord } from "@/api";
+import type { AppState } from "@/store";
+import { agentWorkState, type WorkInput, workState } from "./workState";
 
 const at = (over: Partial<WorkInput>): WorkInput => ({
   busy: false,
@@ -48,5 +50,39 @@ describe("workState", () => {
   it("is idle when read with nothing open, or its pull request was closed", () => {
     expect(workState(at({}))).toBe("idle");
     expect(workState(at({ pr: "closed" }))).toBe("idle");
+  });
+});
+
+describe("agentWorkState", () => {
+  const agent = (over: Partial<AgentRecord>) =>
+    ({ id: "a1", status: "idle", repos: [{}], ...over }) as AgentRecord;
+  const merged = { pr_number: 7, pr_state: "merged", pr_url: "", pr_title: "" };
+  const store = (over: Partial<AppState>, held?: AgentRecord): AppState =>
+    ({
+      workspace: { agents: held ? [held] : [] },
+      offSidebarAgents: {},
+      prStates: {},
+      pendingToolUse: {},
+      unseenResults: {},
+      turnStartedAt: {},
+      sending: {},
+      ...over,
+    }) as unknown as AppState;
+
+  it("falls back to the record's pull request for a checkout never read", () => {
+    const a = agent({ repos: [merged] as AgentRecord["repos"] });
+    expect(agentWorkState(store({}, a), a)).toBe("shipped");
+  });
+
+  it("takes the host's word that there is no pull request over an older snapshot", () => {
+    const a = agent({ repos: [merged] as AgentRecord["repos"] });
+    expect(agentWorkState(store({ prStates: { a1: null } }, a), a)).toBe("idle");
+  });
+
+  it("reads the store's record, not the caller's older one", () => {
+    const stale = agent({ status: "idle" });
+    expect(agentWorkState(store({}, agent({ status: "error" })), stale)).toBe("needs-you");
+    const recovered = agent({ status: "error" });
+    expect(agentWorkState(store({}, agent({ status: "idle" })), recovered)).toBe("idle");
   });
 });
