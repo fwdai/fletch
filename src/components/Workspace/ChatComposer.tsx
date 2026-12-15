@@ -28,6 +28,7 @@ export function ChatComposer({
   activeModel,
   liveBusy,
   liveStartedAt,
+  placeholder,
   onSend,
 }: {
   agent: AgentRecord;
@@ -37,6 +38,9 @@ export function ChatComposer({
   liveBusy: boolean;
   /** Epoch millis the open turn started; when set, the strip's timer ticks. */
   liveStartedAt: number | undefined;
+  /** The composer's prompt while it can send; the Composer's own default
+   *  when absent. */
+  placeholder?: string;
   /** Fired just before the message is dispatched — the owner of the scroll
    *  container re-pins its log to the bottom here. */
   onSend?: () => void;
@@ -182,7 +186,7 @@ export function ChatComposer({
               disabled={!canSend}
               placeholder={
                 canSend
-                  ? undefined
+                  ? placeholder
                   : transcriptLoading
                     ? "Loading transcript…"
                     : (spawnStageLabel(spawnStage) ?? "Agent is not ready")

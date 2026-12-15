@@ -1,72 +1,71 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type MutableRefObject, useRef } from "react";
 import type { AgentRecord } from "@/api";
 import { useAppStore } from "@/store";
-import { matchesCombo } from "@/util/keymap";
 import { endedOnAccountError } from "./AccountPicker/accountError";
 import { SwitchAccountHint } from "./AccountPicker/SwitchAccountHint";
 import { ChatComposer } from "./ChatComposer";
 import { ChatSearch } from "./ChatSearch";
+import { type FindInChat, useFindInChat } from "./ChatSearch/useFindInChat";
 import { CodeUndoBar } from "./CodeUndoBar";
 import { TranscriptList } from "./messages/TranscriptList";
 import { isTurnPending } from "./messages/turnPending";
-import { useTranscript } from "./messages/useTranscript";
+import { type Transcript, useTranscript } from "./messages/useTranscript";
 import { useLiveBusy } from "./useLiveBusy";
 
 /** The conversation pane: scrolling chat log + composer at the bottom.
  *  The composer here dispatches the user's message via the store; it
- *  doesn't care about provider routing yet. */
+ *  doesn't care about provider routing yet. The log (ChatLog) and the
+ *  composer under it (ChatFoot) also stand apart, for the work page, which
+ *  keeps the log behind a door and the composer at its foot. */
 export function ChatView({ agent }: { agent: AgentRecord }) {
-  const turnStartedAt = useAppStore((s) => s.turnStartedAt[agent.id]);
-
-  const scrollRef = useRef<HTMLDivElement | null>(null);
   // Sending a message takes the log back to its bottom.
   const toBottom = useRef(() => {});
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-
-  const closeSearch = useCallback(() => {
-    setSearchOpen(false);
-    setSearchQuery("");
-  }, []);
-
-  // ⌘F / Ctrl+F opens find-in-conversation. A repeat press while open just
-  // refocuses + selects the existing input (the bar is already mounted), which
-  // mirrors how browsers behave. Matched as the exact chord, so ⌘⇧F (the
-  // sidebar filter) and ⌘⌥F never land here.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (matchesCombo(e, "Mod+F")) {
-        // The right-panel terminal has its own ⌘F (handled by xterm); its
-        // keydown still bubbles to window, so ignore presses originating there.
-        if ((e.target as HTMLElement | null)?.closest(".term-panel")) return;
-        e.preventDefault();
-        setSearchOpen(true);
-        requestAnimationFrame(() => {
-          const el = document.getElementById("chat-search-input") as HTMLInputElement | null;
-          el?.focus();
-          el?.select();
-        });
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
-  // Close the find bar when switching conversations — its matches belong to the
-  // log we're leaving.
-  useEffect(() => {
-    setSearchOpen(false);
-    setSearchQuery("");
-  }, [agent.id]);
+  const find = useFindInChat(agent.id);
 
   // Log derivation (lazy history load, display policy, tool pairing, per-turn
   // bookkeeping) lives in useTranscript, shared with the other chat surfaces.
   const transcript = useTranscript(agent);
-  const { items, turns, activeModel, awaitingInput, openTurnStartedAt } = transcript;
 
   // "Is working" (see useLiveBusy), shared with the Roadmap tab's PM chat and
   // the sidebar's own derivation so every surface settles on the same beat.
-  const liveBusy = useLiveBusy(agent, awaitingInput);
+  const liveBusy = useLiveBusy(agent, transcript.awaitingInput);
+
+  return (
+    <div className="chat">
+      <ChatLog
+        agent={agent}
+        transcript={transcript}
+        liveBusy={liveBusy}
+        find={find}
+        toBottomRef={toBottom}
+      />
+      <ChatFoot
+        agent={agent}
+        transcript={transcript}
+        liveBusy={liveBusy}
+        onSend={() => toBottom.current()}
+      />
+    </div>
+  );
+}
+
+/** The scrolling log with find-in-conversation over it. Sits in a positioned
+ *  box (`.chat`), which the find bar floats in. */
+export function ChatLog({
+  agent,
+  transcript,
+  liveBusy,
+  find,
+  toBottomRef,
+}: {
+  agent: AgentRecord;
+  transcript: Transcript;
+  liveBusy: boolean;
+  find: FindInChat;
+  toBottomRef?: MutableRefObject<() => void>;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const { items, turns } = transcript;
 
   // Phase A: user just sent a turn-starting prompt and nothing has landed yet.
   // A quiet inline anchor (dots only — label lives in the bottom status strip).
@@ -75,22 +74,15 @@ export function ChatView({ agent }: { agent: AgentRecord }) {
   // anchor is redundant.
   const turnPending = liveBusy && isTurnPending(items) && turns.length <= 1;
 
-  // Live-timer anchor: when the host's open turn began (`turnStartedAt`, the
-  // same value the footer's duration uses, so they never drift). A host from
-  // before open turns has none to say until the agent runs, and none on a
-  // reload mid-turn: there the open turn's persisted start stands in, and
-  // until either the strip shows without a count.
-  const liveStartedAt = liveBusy ? (turnStartedAt ?? openTurnStartedAt) : undefined;
-
   return (
-    <div className="chat">
-      {searchOpen && (
+    <>
+      {find.open && (
         <ChatSearch
           containerRef={scrollRef}
-          query={searchQuery}
-          onQueryChange={setSearchQuery}
+          query={find.query}
+          onQueryChange={find.setQuery}
           contentVersion={items}
-          onClose={closeSearch}
+          onClose={find.close}
         />
       )}
       <TranscriptList
@@ -99,19 +91,57 @@ export function ChatView({ agent }: { agent: AgentRecord }) {
         liveBusy={liveBusy}
         pending={turnPending}
         scrollRef={scrollRef}
-        toBottomRef={toBottom}
-        hideNav={searchOpen}
-        revealQuery={searchOpen ? searchQuery : ""}
+        toBottomRef={toBottomRef}
+        hideNav={find.open}
+        revealQuery={find.open ? find.query : ""}
       />
+    </>
+  );
+}
+
+/** Live-timer anchor: when the host's open turn began (`turnStartedAt`, the
+ *  same value the footer's duration uses, so they never drift). A host from
+ *  before open turns has none to say until the agent runs, and none on a
+ *  reload mid-turn: there the open turn's persisted start stands in, and
+ *  until either the strip shows without a count. */
+export function useLiveStartedAt(
+  agentId: string,
+  transcript: Transcript,
+  liveBusy: boolean,
+): number | undefined {
+  const turnStartedAt = useAppStore((s) => s.turnStartedAt[agentId]);
+  return liveBusy ? (turnStartedAt ?? transcript.openTurnStartedAt) : undefined;
+}
+
+/** What docks under a log: the undo bar for the code a rewind restored, the
+ *  account hint after a turn that failed on its account, and the composer. */
+export function ChatFoot({
+  agent,
+  transcript,
+  liveBusy,
+  placeholder,
+  onSend,
+}: {
+  agent: AgentRecord;
+  transcript: Transcript;
+  liveBusy: boolean;
+  /** The composer's prompt while it can send; its own default otherwise. */
+  placeholder?: string;
+  onSend?: () => void;
+}) {
+  const liveStartedAt = useLiveStartedAt(agent.id, transcript, liveBusy);
+  return (
+    <>
       <CodeUndoBar agentId={agent.id} />
-      {!liveBusy && endedOnAccountError(items) && <SwitchAccountHint agent={agent} />}
+      {!liveBusy && endedOnAccountError(transcript.items) && <SwitchAccountHint agent={agent} />}
       <ChatComposer
         agent={agent}
-        activeModel={activeModel}
+        activeModel={transcript.activeModel}
         liveBusy={liveBusy}
         liveStartedAt={liveStartedAt}
-        onSend={() => toBottom.current()}
+        placeholder={placeholder}
+        onSend={onSend}
       />
-    </div>
+    </>
   );
 }
