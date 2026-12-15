@@ -24,6 +24,7 @@ export function Thread({
   repoPath,
   chatRequest,
   onChatRequestTaken,
+  onChatStarted,
 }: {
   roadmap: RoadmapState;
   repoPath: string;
@@ -31,6 +32,8 @@ export function Thread({
    *  start a new chat with it as soon as the list has loaded. */
   chatRequest?: string | null;
   onChatRequestTaken?: () => void;
+  /** A chat was started from this column. */
+  onChatStarted?: () => void;
 }) {
   const { projectId } = roadmap;
   const chats = usePmChats(projectId, repoPath);
@@ -48,7 +51,9 @@ export function Thread({
   // and closing it first would flash the *previous* conversation back on screen
   // for as long as the spawn takes. A failed spawn leaves it up with the error.
   const start = async (pick: ChatAgentPick, firstMessage?: string) => {
-    if (await chats.startChat(pick, firstMessage)) setComposing(false);
+    if (!(await chats.startChat(pick, firstMessage))) return;
+    setComposing(false);
+    onChatStarted?.();
   };
 
   // Taken before the spawn, so a re-render mid-spawn can't start it twice. Read

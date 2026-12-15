@@ -15,7 +15,9 @@ export interface ThreadPanel {
 /** The thread follows the user's persisted preference, except on a board that
  *  was read and holds nothing: there the PM is how the project starts, so the
  *  thread is open whatever the preference says, and the preference rules again
- *  once anything lands on the board (a proposal included).
+ *  once anything lands on the board (a proposal included). Starting a chat
+ *  there sets the preference to open (see `Roadmap`), so the first proposal
+ *  does not close the conversation that produced it.
  *
  *  "Read" is `rowsLoad === "loaded"`, never `blank` alone — a board not read
  *  yet, a failed read and a repo with no project (nobody to talk to) all look
