@@ -56,7 +56,7 @@ import type {
   WfRun,
 } from "@/api";
 import { useEngine } from "@/api/engine";
-import { useRoadmapRows } from "@/roadmapRows";
+import { type BoardLoad, useRoadmapRows } from "@/roadmapRows";
 import { createRowSync, createSingleSync } from "@/rowSync";
 import { useAppStore } from "@/store";
 import { useRuns } from "@/workflows/run/useRuns";
@@ -398,6 +398,10 @@ export function useRoadmap(repoPath: string) {
   /** The board's loading state: the rows *and* everything beside them. Both must
    *  have landed before `blank` may claim there is nothing here. */
   const loading = sideLoading || rowsLoading;
+  /** How *this* project's row snapshot went: `loading` from the render a project
+   *  is switched to until its rows land, and undefined with no project to read. */
+  const rowsLoad: BoardLoad | undefined =
+    projectId == null ? undefined : (boardLoad.get(projectId) ?? "loading");
   /** Has *this* project's row snapshot settled, either way? Distinct from
    *  `loading`, which the four side streams also gate: a cross-screen jump has to
    *  know whether the rows it is about to be judged against are this board's, and
@@ -405,8 +409,7 @@ export function useRoadmap(repoPath: string) {
    *  hand while this map already speaks about the new one. `failed` counts as
    *  settled — a request that can never be answered must be refused, not left
    *  pending forever. */
-  const rowsSettled =
-    projectId == null ? workspaceReady : (boardLoad.get(projectId) ?? "loading") !== "loading";
+  const rowsSettled = projectId == null ? workspaceReady : rowsLoad !== "loading";
 
   /** Fetch an item's history once, on first expand. The listener above is
    *  already appending live rows for it from the moment this is called, and
@@ -476,6 +479,11 @@ export function useRoadmap(repoPath: string) {
    *  user accepts or discards them. Kept out of `items` so they don't move a
    *  single count before that. */
   const ghosts = useMemo(() => rows.filter(isProposed).map(toCard), [rows, toCard]);
+
+  /** Nothing on the board at all — not even a pending proposal. What the board
+   *  draws its empty state for, and (with `rowsLoad`) what opens the PM thread
+   *  beside it — see threadPanel.ts. */
+  const blank = !loading && items.length === 0 && ghosts.length === 0;
 
   /** The inbox: captured rows the PM hasn't turned into proposals, and the
    *  mined brainstorms folded under them (see inbox.ts). Off the board — no
@@ -1059,6 +1067,10 @@ export function useRoadmap(repoPath: string) {
      *  board's collapsed "Not doing" section, never in a horizon group. */
     rejected,
     loading,
+    blank,
+    /** How this project's row snapshot went. `blank` alone can't tell a board
+     *  that was read empty from one whose read failed or that has no project. */
+    rowsLoad,
     /** No project row for this repo — the board can be read but not written,
      *  so the write affordances stay out of the way. [`makeProject`] is the way
      *  out of it. */

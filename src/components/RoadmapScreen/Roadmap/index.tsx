@@ -6,14 +6,15 @@ import { useSplitter } from "@/util/splitter";
 import { Board } from "./Board";
 import { inboxChatPrompt } from "./inbox";
 import { Thread } from "./Thread";
+import { threadPanel } from "./threadPanel";
 import type { RoadmapState } from "./useRoadmap";
 
 export type { RoadmapState } from "./useRoadmap";
 export { useRoadmap } from "./useRoadmap";
 
 /** The Roadmap tab of the project page: the board, and — opened from the
- *  board's header ("Plan with PM") — a real chat with the project's PM agent
- *  beside it.
+ *  board's header ("Plan with PM"), and always on an empty board, where the PM
+ *  is how a project starts — a real chat with the project's PM agent beside it.
  *
  *  With the thread open the columns split the page evenly and are resizable
  *  from the rule between them; the drag reuses the app shell's splitter, and
@@ -23,14 +24,16 @@ export { useRoadmap } from "./useRoadmap";
  *  shows the same counts the board does. The chats are owned by the Thread —
  *  nothing above it needs them. */
 export function Roadmap({ roadmap, repoPath }: { roadmap: RoadmapState; repoPath: string }) {
-  const threadOpen = useAppStore((s) => s.roadmapThreadOpen);
+  const preferred = useAppStore((s) => s.roadmapThreadOpen);
   const toggleThread = useAppStore((s) => s.toggleRoadmapThread);
+  // Computed once here and handed to the board, whose header switch shows it.
+  const thread = threadPanel(preferred, roadmap);
   // An inbox card's "Open in PM chat": the opening turn for a new planning
   // chat, handed to the thread (opened if it was closed), which starts it.
   const [chatRequest, setChatRequest] = useState<string | null>(null);
   const openInChat = (item: RoadmapItem) => {
     setChatRequest(inboxChatPrompt(item));
-    if (!threadOpen) toggleThread();
+    if (!thread.open) toggleThread();
   };
   const width = useAppStore((s) => s.roadmapBoardWidth);
   const setWidth = useAppStore((s) => s.setRoadmapBoardWidth);
@@ -55,13 +58,20 @@ export function Roadmap({ roadmap, repoPath }: { roadmap: RoadmapState; repoPath
 
   return (
     <div className="rm">
-      {threadOpen && (
+      {thread.open && (
         <>
           <Thread
             roadmap={roadmap}
             repoPath={repoPath}
             chatRequest={chatRequest}
             onChatRequestTaken={() => setChatRequest(null)}
+            // The user speaking to the PM while only the empty board holds the
+            // thread open makes open the preference: the board is about to
+            // hold the PM's first proposal, and the conversation must not
+            // close under it.
+            onUserTurn={() => {
+              if (!preferred) toggleThread();
+            }}
           />
           <div className="splitter" onMouseDown={onDrag} />
         </>
@@ -69,7 +79,8 @@ export function Roadmap({ roadmap, repoPath }: { roadmap: RoadmapState; repoPath
       <Board
         roadmap={roadmap}
         repoPath={repoPath}
-        width={threadOpen ? width : null}
+        thread={thread}
+        width={thread.open ? width : null}
         asideRef={board}
         onOpenInChat={openInChat}
       />

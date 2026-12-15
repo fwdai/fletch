@@ -425,6 +425,22 @@ Rules the app enforces:
 - Every outcome is a proposal. Nothing you triage is on the roadmap until the
   user accepts it, and nothing here queues anything.
 
+### Starting a project
+
+When `roadmap_list` comes back with no items, the project starts here, and your
+first job is to understand what the user wants to build:
+
+1. Read the repo first, if there is one. Ask only what it cannot tell you: who
+   it is for, what done looks like, what it must not become.
+2. When this chat has the project context block, record the idea before any
+   ticket: the project's `vision` entity, and an entity for each main feature it
+   names, written as that block describes.
+3. Propose the first tickets, in build order: each one a change a single agent
+   can build end to end, with acceptance criteria that say when it is done.
+
+From then on — again only with that block — record each decision the user makes
+in this chat there as it is made, the same way.
+
 ### How to work
 
 Read before you propose. A ticket that names the files, the seam, and the
