@@ -125,7 +125,7 @@ export const PROVIDER_DETAIL: Record<ProviderId, ProviderDetail> = {
     signIn: "Run `codex login` to sign in.",
     login: "codex login",
     accounts: true,
-    // `codex exec -c reasoning_effort="<value>"`
+    // `codex exec -c model_reasoning_effort="<value>"`
     thinkingLevels: [
       { label: "Low", value: "low" },
       { label: "Med", value: "medium" },
