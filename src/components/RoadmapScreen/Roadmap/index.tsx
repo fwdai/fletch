@@ -65,10 +65,11 @@ export function Roadmap({ roadmap, repoPath }: { roadmap: RoadmapState; repoPath
             repoPath={repoPath}
             chatRequest={chatRequest}
             onChatRequestTaken={() => setChatRequest(null)}
-            // A chat started while only the empty board held the thread open
-            // makes open the preference: the board is about to hold the PM's
-            // first proposal, and the conversation must not close under it.
-            onChatStarted={() => {
+            // The user speaking to the PM while only the empty board holds the
+            // thread open makes open the preference: the board is about to
+            // hold the PM's first proposal, and the conversation must not
+            // close under it.
+            onUserTurn={() => {
               if (!preferred) toggleThread();
             }}
           />

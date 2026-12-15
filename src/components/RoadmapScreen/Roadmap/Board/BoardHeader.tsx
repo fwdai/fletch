@@ -34,14 +34,18 @@ export function BoardHeader({
     <>
       <div className="rm-board-h flex-center">
         {/* Pinned open on an empty board: flipping the preference there would
-            change nothing on screen, so the switch says why instead. */}
+            change nothing on screen, so the switch does nothing and says why.
+            Not `disabled`, which would take it out of the tab order and keep
+            the reason from keyboard and screen-reader users: the tooltip shows
+            on focus, and the label carries the reason too. */}
         <IconButton
           tip={thread.pinned ? "The PM stays open while the board is empty" : "Plan with PM"}
-          aria-label="Plan with PM"
+          aria-label={
+            thread.pinned ? "Plan with PM: stays open while the board is empty" : "Plan with PM"
+          }
           active={thread.open}
           aria-pressed={thread.open}
-          disabled={thread.pinned}
-          onClick={toggleThread}
+          onClick={thread.pinned ? undefined : toggleThread}
         >
           <Icon name="notebookPen" />
         </IconButton>

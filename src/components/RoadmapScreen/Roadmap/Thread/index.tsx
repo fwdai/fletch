@@ -24,7 +24,7 @@ export function Thread({
   repoPath,
   chatRequest,
   onChatRequestTaken,
-  onChatStarted,
+  onUserTurn,
 }: {
   roadmap: RoadmapState;
   repoPath: string;
@@ -32,8 +32,8 @@ export function Thread({
    *  start a new chat with it as soon as the list has loaded. */
   chatRequest?: string | null;
   onChatRequestTaken?: () => void;
-  /** A chat was started from this column. */
-  onChatStarted?: () => void;
+  /** The user spoke in this column: started a chat, or sent a message in one. */
+  onUserTurn?: () => void;
 }) {
   const { projectId } = roadmap;
   const chats = usePmChats(projectId, repoPath);
@@ -53,7 +53,7 @@ export function Thread({
   const start = async (pick: ChatAgentPick, firstMessage?: string) => {
     if (!(await chats.startChat(pick, firstMessage))) return;
     setComposing(false);
-    onChatStarted?.();
+    onUserTurn?.();
   };
 
   // Taken before the spawn, so a re-render mid-spawn can't start it twice. Read
@@ -158,6 +158,7 @@ export function Thread({
           agent={selected}
           codes={roadmap.codes}
           onCodeClick={roadmap.focusItem}
+          onSent={onUserTurn}
         />
       ) : null}
     </section>

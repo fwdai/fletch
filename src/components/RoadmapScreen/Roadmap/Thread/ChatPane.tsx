@@ -35,6 +35,7 @@ export function ChatPane({
   agent: listed,
   codes,
   onCodeClick,
+  onSent,
 }: {
   /** The chat as the tab's list holds it. Identity only: the record rendered
    *  is the store's, which `agent:status` and the resync keep current. */
@@ -43,6 +44,8 @@ export function ChatPane({
   codes?: ReadonlySet<string>;
   /** Jump the board to a clicked code. */
   onCodeClick?: (code: string) => void;
+  /** The user sent a message in this chat. */
+  onSent?: () => void;
 }) {
   const agent = useAppStore((s) => s.offSidebarAgents[listed.id]) ?? listed;
   const send = useAppStore((s) => s.sendUserMessage);
@@ -107,6 +110,7 @@ export function ChatPane({
         onSend={(text) => {
           toBottom.current();
           void send(agent.id, text);
+          onSent?.();
         }}
       />
     </div>
