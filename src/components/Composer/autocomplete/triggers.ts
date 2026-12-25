@@ -3,13 +3,14 @@
 // characters that are neither whitespace nor a mention trigger (`@`/`#`), so
 // `@`/`#` delimit each other. `/` is deliberately NOT a boundary — it must
 // stay inside a token for file paths like `@src/foo`. A backslash keeps the
-// character after it in the token whatever it is, so a path whose name holds
-// a space or a trigger char stays one token (`@~/My\ Folder/`, as a shell
-// writes it); `escapeToken` and `unescapeToken` convert.
+// character after it in the token whatever it is, a line break included, so a
+// path whose name holds a space or a trigger char stays one token
+// (`@~/My\ Folder/`, as a shell writes it); `escapeToken` and `unescapeToken`
+// convert.
 
 const TOKEN_CHARS = /[^\s@#]/;
 /** Regex source for a token's body: escaped characters and plain ones. */
-export const TOKEN_BODY = "(?:\\\\.|[^\\s@#\\\\])";
+export const TOKEN_BODY = "(?:\\\\[\\s\\S]|[^\\s@#\\\\])";
 
 function escapeRegex(ch: string): string {
   return ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -21,9 +22,18 @@ export function escapeToken(text: string): string {
   return text.replace(/[\s@#\\]/g, "\\$&");
 }
 
+/** Whether the character at `index` of a token is escaped: an odd number of
+ *  backslashes runs up to it (an even run is backslashes escaping each
+ *  other). */
+export function isEscapedAt(token: string, index: number): boolean {
+  let slashes = 0;
+  while (slashes < index && token[index - 1 - slashes] === "\\") slashes++;
+  return slashes % 2 === 1;
+}
+
 /** What a token's text names, its escapes taken off. */
 export function unescapeToken(token: string): string {
-  return token.replace(/\\(.)/g, "$1");
+  return token.replace(/\\([\s\S])/g, "$1");
 }
 
 /** The trigger token ending at the caret, or null. `start` is the index of
@@ -53,11 +63,9 @@ export function triggerQueryAt(
 export function triggerTokenEnd(text: string, from: number): number {
   let end = from;
   // A caret between a backslash and the character it escapes.
-  let slashes = 0;
-  while (slashes < from && text[from - 1 - slashes] === "\\") slashes++;
-  if (slashes % 2 === 1 && end < text.length) end++;
+  if (isEscapedAt(text, from) && end < text.length) end++;
   while (end < text.length) {
-    if (text[end] === "\\" && end + 1 < text.length && text[end + 1] !== "\n") end += 2;
+    if (text[end] === "\\" && end + 1 < text.length) end += 2;
     else if (TOKEN_CHARS.test(text[end])) end++;
     else break;
   }

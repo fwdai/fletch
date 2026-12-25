@@ -3,7 +3,7 @@
 // detection itself lives in `autocomplete/triggers.ts` (shared by all
 // sources); picking attaches the file or drills into a directory.
 
-import { TOKEN_BODY, unescapeToken } from "./autocomplete/triggers";
+import { isEscapedAt, TOKEN_BODY, unescapeToken } from "./autocomplete/triggers";
 
 /** A mention query is a filesystem path (resolved via `list_dir`) rather
  *  than a checkout-file search when it starts with `~`, `/`, `./` or `../`. */
@@ -21,7 +21,9 @@ export function pathMentions(text: string): string[] {
   const found = new Set<string>();
   for (const m of text.matchAll(new RegExp(`(?:^|\\s)@(${TOKEN_BODY}+)`, "g"))) {
     let token = m[1];
-    while (/[.,;:!?)\]}'"]$/.test(token) && !/\\.$/.test(token)) token = token.slice(0, -1);
+    while (/[.,;:!?)\]}'"]$/.test(token) && !isEscapedAt(token, token.length - 1)) {
+      token = token.slice(0, -1);
+    }
     const path = unescapeToken(token);
     if (path === "~" || path.startsWith("~/") || path.startsWith("/")) found.add(path);
   }

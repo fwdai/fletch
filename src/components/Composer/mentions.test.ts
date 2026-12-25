@@ -25,6 +25,8 @@ describe("pathMentions", () => {
       "~/a/node_modules/@types",
       "~/v1.",
     ]);
+    // Two backslashes are one literal backslash, which escapes nothing after it.
+    expect(pathMentions("@~/ends\\\\, @~/two\\\nlines.")).toEqual(["~/ends\\", "~/two\nlines"]);
     // Unescaped, the path still ends at the space.
     expect(pathMentions("@~/Downloads/V2 prototype")).toEqual(["~/Downloads/V2"]);
   });

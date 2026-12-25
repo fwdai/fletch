@@ -5,7 +5,13 @@ const FOLDER = "~/Downloads/V2 prototype · press play-html/";
 
 describe("escapeToken", () => {
   it("round-trips a path with spaces, trigger chars and a backslash", () => {
-    for (const path of [FOLDER, "~/a/node_modules/@types/", "/Volumes/#1 disk/a\\b", "~/plain"]) {
+    for (const path of [
+      FOLDER,
+      "~/a/node_modules/@types/",
+      "/Volumes/#1 disk/a\\b",
+      "~/two\nlines\ttabbed/",
+      "~/plain",
+    ]) {
       const token = escapeToken(path);
       expect(token).not.toMatch(/(^|[^\\])(\\\\)*[\s@#]/);
       expect(unescapeToken(token)).toBe(path);
@@ -26,6 +32,15 @@ describe("triggerQueryAt", () => {
     const found = triggerQueryAt(text, text.length, "@");
     expect(found?.start).toBe(5);
     expect(unescapeToken(found?.query ?? "")).toBe(FOLDER);
+  });
+
+  it("keeps an escaped line break inside the token", () => {
+    const path = "~/two\nlines/";
+    const text = `open @${escapeToken(path)}`;
+    const found = triggerQueryAt(text, text.length, "@");
+    expect(found?.start).toBe(5);
+    expect(unescapeToken(found?.query ?? "")).toBe(path);
+    expect(triggerTokenEnd(`${text} more`, 7)).toBe(text.length);
   });
 
   it("stays open on a backslash typed last", () => {
