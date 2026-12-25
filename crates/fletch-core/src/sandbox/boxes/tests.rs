@@ -251,12 +251,15 @@ async fn a_box_runs_the_whole_workspace_contract() {
 
 /// Folders shared with a box mount at their own paths whatever their names
 /// hold (a space, a quote, a character outside ASCII), a read-only one takes
-/// no write, and a writable one's files land on the host.
+/// no write, and a writable one's files land on the host. On a Mac only: a
+/// box mounts shares under `/Users` or `/Volumes`, and a Linux host's home is
+/// under neither.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "boots a real box; see the module docs"]
 async fn a_box_mounts_shared_folders_of_any_name() {
     let _data = setup().await;
-    // Under home: a box mounts shares only under /Users or /Volumes.
+    // Under home, which is under /Users.
     let host = tempfile::Builder::new()
         .prefix("fletch share test ")
         .tempdir_in(dirs::home_dir().unwrap())
