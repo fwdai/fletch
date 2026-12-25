@@ -303,6 +303,26 @@ impl Channel {
             .map_err(Error::io("run ssh"))
     }
 
+    /// Mounts the folders the VM was started with (`VmSpec::shares`, in that
+    /// order) at their own paths in the guest ([`guest::MOUNT_SHARES`]). The
+    /// paths travel as ssh arguments, so any name a folder can have mounts.
+    /// Safe to repeat: a share already mounted is left alone.
+    pub async fn mount_shares(&self, shares: &[(PathBuf, bool)]) -> Result<()> {
+        if shares.is_empty() {
+            return Ok(());
+        }
+        let argv = guest::mount_shares_argv(shares);
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let out = self.exec(None, None, &argv).await?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(Error::Other(format!(
+            "the box did not mount the shared folders: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+
     /// Runs `cmd` in the guest with `input` on its stdin, and collects its
     /// output: for what a command takes that must never pass through argv. A
     /// non-zero exit is in the `Output`; ssh itself failing to connect exits

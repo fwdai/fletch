@@ -129,6 +129,15 @@ impl BoxIdentity {
         self
     }
 
+    /// The shares as a VM takes them (`VmSpec::shares`): `(path, read-only)`,
+    /// in this order, which is also the order of their devices.
+    pub fn vm_shares(&self) -> Vec<(PathBuf, bool)> {
+        self.shares
+            .iter()
+            .map(|grant| (grant.path.clone(), !grant.writable))
+            .collect()
+    }
+
     pub fn box_dir(&self) -> Result<PathBuf> {
         super::box_dir(&self.agent_id)
     }
@@ -2667,11 +2676,7 @@ async fn provision_local(
         .map(|lease| lease.path.clone())
         .collect();
     spec.layers = ready.image.layer_paths();
-    spec.shares = identity
-        .shares
-        .iter()
-        .map(|grant| (grant.path.clone(), !grant.writable))
-        .collect();
+    spec.shares = identity.vm_shares();
     spec.listen_ports = vec![
         (guest::SSH_PORT, dir.join(SSH_SOCK)),
         (guest::CONTROL_PORT, dir.join(CTL_SOCK)),
@@ -2794,13 +2799,13 @@ async fn attach(
     // gone, so it is ended first.
     close_master(&agent_id, &channel).await;
 
-    // An image whose init predates shared folders boots without mounting
-    // them, and the agent would find empty directories where the user's
-    // folders should be: refuse the box instead, with what to do about it.
-    if let Err(e) = verify_shares(&channel, &identity.shares).await {
+    // The folders shared with this box are devices the guest has not mounted
+    // yet. One that does not mount refuses the box: an agent told about a
+    // folder must never find an empty directory in its place.
+    if let Err(e) = channel.mount_shares(&identity.vm_shares()).await {
         machine.abort();
         close_master(&agent_id, &channel).await;
-        return Err(e);
+        return Err(Error::SandboxUnavailable(e.to_string()));
     }
 
     // The guest's mailbox laid out like the host's (`rpc::ensure_mailbox`):
@@ -2855,33 +2860,6 @@ async fn close_master(agent_id: &str, channel: &Channel) {
     if let Err(e) = channel.close_master().await {
         tracing::debug!(agent_id, error = %e, "ending the box's ssh master failed");
     }
-}
-
-/// Every shared folder is a mountpoint in the guest (`mountpoint -q`, one ssh
-/// round trip for all of them).
-async fn verify_shares(channel: &Channel, shares: &[FolderGrant]) -> Result<()> {
-    if shares.is_empty() {
-        return Ok(());
-    }
-    let script = r#"for p in "$@"; do mountpoint -q -- "$p" || { echo "$p"; exit 1; }; done"#;
-    let argv: Vec<String> = ["sh", "-c", script, "sh"]
-        .into_iter()
-        .map(String::from)
-        .chain(shares.iter().map(|s| s.path.to_string_lossy().into_owned()))
-        .collect();
-    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let out = channel
-        .exec(None, None, &argv)
-        .await
-        .map_err(|e| Error::Other(format!("check the shared folders: {e}")))?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let missing = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Err(Error::SandboxUnavailable(format!(
-        "the box did not mount the shared folder {missing}: its image predates shared \
-         folders. Update the box image, or remove the folder from this workspace."
-    )))
 }
 
 /// The proxy's events, each recorded (`egress_log`) and surfaced

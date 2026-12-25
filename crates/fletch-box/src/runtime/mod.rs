@@ -293,6 +293,21 @@ fn hypervisor_available() -> bool {
     false
 }
 
+/// How much of the kernel command line the guest's environment, entrypoint
+/// and arguments may take together. libkrun writes them there after its own
+/// parameters and aborts the helper when the line outgrows its buffer, 2048
+/// bytes on arm64 (the smallest of its architectures'); the rest is left to
+/// libkrun's part.
+const KERNEL_CMDLINE_BUDGET: usize = 1536;
+
+/// Whether libkrun can put `text` on the kernel command line, where it quotes
+/// each environment entry and argument: printable ASCII without a double
+/// quote. It aborts the helper on anything else.
+fn fits_kernel_cmdline(text: &str) -> bool {
+    text.bytes()
+        .all(|b| (b' '..=b'~').contains(&b) && b != b'"')
+}
+
 /// What to boot. The listen ports are libkrun's to bind (the host connects to
 /// them); the connect ports must already be served by the host when the guest
 /// dials them.
@@ -315,14 +330,17 @@ pub struct VmSpec {
     /// For script disks in tests and the CLI; the product attaches none.
     pub extra_disks: Vec<(String, PathBuf, bool)>,
     /// Host folders the guest mounts at their own paths: `(path, read-only)`,
-    /// parents before the folders inside them. Each becomes a virtio-fs device
-    /// and the `FLETCH_BOX_SHARE*` env init reads ([`guest::ENV_SHARES`]).
+    /// parents before the folders inside them. Each becomes a virtio-fs
+    /// device, share `n` tagged [`guest::share_tag`]`(n)`; whoever boots the
+    /// VM mounts them once the guest is up (`Channel::mount_shares`).
     pub shares: Vec<(PathBuf, bool)>,
     /// Guest listens; host connects to the unix socket libkrun binds.
     pub listen_ports: Vec<(u32, PathBuf)>,
     /// Guest connects; the host already serves the unix socket.
     pub connect_ports: Vec<(u32, PathBuf)>,
     /// Kernel-side env for init (identity paths, authorized key). `FLETCH_BOX_ID` is added.
+    /// It rides the kernel command line: printable ASCII without double
+    /// quotes, and short ([`VmSpec::validate`]).
     pub env: BTreeMap<String, String>,
     pub console: PathBuf,
     /// The guest entrypoint; `None` is [`guest::INIT`]. The VM tests boot the
@@ -380,6 +398,31 @@ impl VmSpec {
         if self.env.keys().any(|k| k.is_empty() || k.contains('=')) {
             return invalid("environment names must be non-empty and contain no '='".into());
         }
+        // libkrun unwraps both failures, so a spec that would not fit must
+        // never reach the helper.
+        let env = self.guest_env();
+        let exec = self.guest_exec();
+        let words = env
+            .iter()
+            .map(|(name, value)| (name.as_str(), format!("{name}={value}")))
+            .chain(exec.iter().map(|arg| ("the guest command", arg.clone())));
+        let mut line = 0;
+        for (what, word) in words {
+            if !fits_kernel_cmdline(&word) {
+                return invalid(format!(
+                    "{what} is {word:?}, and a box boots only with printable ASCII and no \
+                     double quote there"
+                ));
+            }
+            // Quoted, and a space before the next.
+            line += word.len() + 3;
+        }
+        if line > KERNEL_CMDLINE_BUDGET {
+            return invalid(format!(
+                "the guest's environment and command take {line} bytes of the kernel command \
+                 line, over the {KERNEL_CMDLINE_BUDGET} a box boots with"
+            ));
+        }
         for (path, _) in &self.shares {
             let under_root = guest::SHARE_ROOTS
                 .iter()
@@ -407,6 +450,36 @@ impl VmSpec {
             }
         }
         Ok(())
+    }
+
+    /// The environment init starts with: the base, the spec's own, the box id.
+    fn guest_env(&self) -> BTreeMap<String, String> {
+        let base_env = [
+            (
+                "PATH",
+                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            ),
+            ("HOME", "/root"),
+            ("TERM", "xterm"),
+            (guest::ENV_BOX_ID, self.id.as_str()),
+        ];
+        let mut env: BTreeMap<String, String> = base_env
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        env.extend(self.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+        env
+    }
+
+    /// The guest entrypoint and its arguments.
+    fn guest_exec(&self) -> Vec<String> {
+        let init = self
+            .init
+            .as_ref()
+            .map_or(guest::INIT.to_owned(), |p| p.to_string_lossy().into_owned());
+        std::iter::once(init)
+            .chain(self.init_args.iter().cloned())
+            .collect()
     }
 
     pub fn launch_config(&self, paths: &RuntimePaths) -> LaunchConfig {
@@ -440,45 +513,21 @@ impl VmSpec {
             read_only: *ro,
         }));
 
-        let base_env = [
-            (
-                "PATH",
-                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            ),
-            ("HOME", "/root"),
-            ("TERM", "xterm"),
-            (guest::ENV_BOX_ID, self.id.as_str()),
-        ];
-        let mut env: BTreeMap<String, String> = base_env
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect();
-        env.extend(self.env.iter().map(|(k, v)| (k.clone(), v.clone())));
-        let mut shares = Vec::new();
-        if !self.shares.is_empty() {
-            env.insert(guest::ENV_SHARES.into(), self.shares.len().to_string());
-        }
-        for (n, (path, read_only)) in self.shares.iter().enumerate() {
-            let mode = if *read_only { "ro" } else { "rw" };
-            env.insert(
-                format!("{}{n}", guest::ENV_SHARE_PREFIX),
-                format!("{mode}:{}", path.display()),
-            );
-            shares.push(Share {
+        let shares = self
+            .shares
+            .iter()
+            .enumerate()
+            .map(|(n, (path, read_only))| Share {
                 tag: guest::share_tag(n),
                 path: path.clone(),
                 read_only: *read_only,
-            });
-        }
+            })
+            .collect();
 
         let port = |(port, socket): &(u32, PathBuf)| VsockPort {
             port: *port,
             socket: socket.clone(),
         };
-        let init = self
-            .init
-            .as_ref()
-            .map_or(guest::INIT.to_owned(), |p| p.to_string_lossy().into_owned());
 
         LaunchConfig {
             id: self.id.clone(),
@@ -498,12 +547,14 @@ impl VmSpec {
             shares,
             vsock_connect: self.connect_ports.iter().map(port).collect(),
             vsock_listen: self.listen_ports.iter().map(port).collect(),
-            env: env.into_iter().map(|(k, v)| format!("{k}={v}")).collect(),
+            env: self
+                .guest_env()
+                .into_iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect(),
             workdir: "/".into(),
             log_level: 0,
-            exec: std::iter::once(init)
-                .chain(self.init_args.iter().cloned())
-                .collect(),
+            exec: self.guest_exec(),
         }
     }
 }
@@ -806,16 +857,21 @@ mod tests {
         assert!(config.env.contains(&"HOME=/root".to_string()));
     }
 
-    /// Each shared folder is one virtio-fs device and one env entry init reads,
-    /// numbered in the order the host listed them, with the read-only flag on
-    /// the device itself (libkrun enforces it, not the guest's mount).
+    /// Each shared folder is one virtio-fs device, numbered in the order the
+    /// host listed them, with the read-only flag on the device itself (libkrun
+    /// enforces it, not the guest's mount). Its path stays off the kernel
+    /// command line, which would not take every name a folder can have.
     #[test]
-    fn shares_become_devices_and_init_env() {
+    fn shares_become_devices_and_stay_out_of_the_environment() {
         let mut spec = spec();
         spec.shares = vec![
-            ("/Users/alex/Projects/lib".into(), true),
-            ("/Volumes/Work/out dir".into(), false),
+            (
+                "/Users/alex/Downloads/V2 prototype · press play-html".into(),
+                true,
+            ),
+            ("/Volumes/Work/out \"dir\"".into(), false),
         ];
+        assert!(spec.validate().is_ok());
         let config = spec.launch_config(&paths());
         assert_eq!(LaunchConfig::parse(&config.to_argv()).unwrap(), config);
         assert_eq!(
@@ -823,34 +879,45 @@ mod tests {
             [
                 Share {
                     tag: "fletch-share-0".into(),
-                    path: "/Users/alex/Projects/lib".into(),
+                    path: "/Users/alex/Downloads/V2 prototype · press play-html".into(),
                     read_only: true,
                 },
                 Share {
                     tag: "fletch-share-1".into(),
-                    path: "/Volumes/Work/out dir".into(),
+                    path: "/Volumes/Work/out \"dir\"".into(),
                     read_only: false,
                 },
             ]
         );
-        for kv in [
-            "FLETCH_BOX_SHARES=2",
-            "FLETCH_BOX_SHARE_0=ro:/Users/alex/Projects/lib",
-            "FLETCH_BOX_SHARE_1=rw:/Volumes/Work/out dir",
-        ] {
-            assert!(
-                config.env.contains(&kv.to_string()),
-                "{kv} in {:?}",
-                config.env
-            );
+        assert_eq!(config.env, self::spec().launch_config(&paths()).env);
+    }
+
+    /// libkrun aborts the helper on a kernel command line it cannot write, so
+    /// what would not fit there is refused with why.
+    #[test]
+    fn validate_rejects_what_the_kernel_command_line_cannot_carry() {
+        for home in ["/Users/josé", "/Users/a\"b", "/Users/a\tb"] {
+            let mut bad = spec();
+            bad.env.insert(guest::ENV_HOME.into(), home.into());
+            let err = bad.validate().unwrap_err().to_string();
+            assert!(err.contains(guest::ENV_HOME), "{err}");
         }
-        // No shares, no share env: an older init sees exactly what it always did.
-        let plain = self::spec().launch_config(&paths());
-        assert!(plain.shares.is_empty());
-        assert!(!plain
-            .env
-            .iter()
-            .any(|kv| kv.starts_with("FLETCH_BOX_SHARE")));
+        let mut bad = spec();
+        bad.init_args = vec!["café".into()];
+        assert!(bad.validate().is_err());
+
+        let mut long = spec();
+        long.env.insert(
+            guest::ENV_RPC_DIR.into(),
+            "/Users/alex/".to_owned() + &"r".repeat(1100),
+        );
+        assert!(long.validate().is_ok());
+        long.env.insert(
+            guest::ENV_WRITABLE_ROOT.into(),
+            "/Users/alex/".to_owned() + &"w".repeat(400),
+        );
+        let err = long.validate().unwrap_err().to_string();
+        assert!(err.contains("kernel command line"), "{err}");
     }
 
     #[test]

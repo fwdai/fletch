@@ -32,7 +32,9 @@ with a `/.fletch-layer` marker is a layer. The tools disks' `tools/` are
 mounted at `/opt/fletch/tools` (one bound, several overlaid with the first on
 top, image 0.3.5 and later). Each layer's directories (`usr`, `etc`, `var`)
 become a read-only overlay on the root. Folders the user shares arrive as
-virtio-fs at their own paths. Block devices are fixed at boot: a launch whose
+virtio-fs devices, which the host mounts at their own paths over ssh once the
+guest is up (`Channel::mount_shares`): their names never ride the kernel
+command line, which takes printable ASCII only. Block devices are fixed at boot: a launch whose
 provider's disk is not aboard (built after the boot) restarts the box with it,
 unless another launch's session is attached — then it is refused with why, and
 the disk is aboard at the box's next start.

@@ -249,6 +249,78 @@ async fn a_box_runs_the_whole_workspace_contract() {
     let _ = std::fs::remove_dir_all(&identity.rpc_dir);
 }
 
+/// Folders shared with a box mount at their own paths whatever their names
+/// hold (a space, a quote, a character outside ASCII), a read-only one takes
+/// no write, and a writable one's files land on the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "boots a real box; see the module docs"]
+async fn a_box_mounts_shared_folders_of_any_name() {
+    let _data = setup().await;
+    // Under home: a box mounts shares only under /Users or /Volumes.
+    let host = tempfile::Builder::new()
+        .prefix("fletch share test ")
+        .tempdir_in(dirs::home_dir().unwrap())
+        .unwrap();
+    let host_dir = host.path().canonicalize().unwrap();
+    let read_only = host_dir.join("V2 prototype · \"press\" play-html");
+    let writable = host_dir.join("it's out");
+    for dir in [&read_only, &writable] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("README.md"), "from the host").unwrap();
+    }
+
+    let agent_id = format!("e2e-share-{}", std::process::id() % 10_000);
+    let identity = identity(&agent_id).with_shares(&[
+        FolderGrant {
+            path: read_only.clone(),
+            writable: false,
+        },
+        FolderGrant {
+            path: writable.clone(),
+            writable: true,
+        },
+    ]);
+    let registry = BoxRegistry::global();
+    std::fs::create_dir_all(&identity.writable_root).unwrap();
+    let running = registry
+        .ensure_running(&identity)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+
+    let sh = |script: String| {
+        let channel = running.channel.clone();
+        async move {
+            channel
+                .exec(None, None, &["sh", "-c", &script])
+                .await
+                .unwrap()
+        }
+    };
+    let quoted = |dir: &Path| fletch_box::channel::shell_quote(&dir.to_string_lossy());
+    for dir in [&read_only, &writable] {
+        let out = sh(format!("cat {}/README.md", quoted(dir))).await;
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "from the host",
+            "{}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let refused = sh(format!("echo x > {}/new.txt", quoted(&read_only))).await;
+    assert!(!refused.status.success(), "a read-only share took a write");
+    assert!(!read_only.join("new.txt").exists());
+    let written = sh(format!("printf guest > {}/new.txt", quoted(&writable))).await;
+    assert!(written.status.success());
+    assert_eq!(
+        std::fs::read_to_string(writable.join("new.txt")).unwrap(),
+        "guest"
+    );
+
+    registry.stop(&agent_id, StopReason::User).await.unwrap();
+    registry.discard(&agent_id).await.unwrap();
+}
+
 /// `claude --version` on the tools disk, through the channel with the env
 /// file a launch would get.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

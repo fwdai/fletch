@@ -28,20 +28,57 @@ pub const ENV_HOME: &str = "FLETCH_BOX_HOME";
 /// One OpenSSH public key line; init writes it to the agent's authorized_keys.
 pub const ENV_AUTHORIZED_KEY: &str = "FLETCH_BOX_AUTHORIZED_KEY";
 pub const ENV_BOX_ID: &str = "FLETCH_BOX_ID";
-/// How many folders the host shares with the guest (absent = none). Share `n`
-/// is the virtio-fs device tagged [`share_tag`]`(n)`, described by
-/// `FLETCH_BOX_SHARE_<n>` = `ro:<path>` or `rw:<path>`: init mounts it at that
-/// path, in index order (the host lists parents before the folders inside
-/// them), after the identity binds.
-pub const ENV_SHARES: &str = "FLETCH_BOX_SHARES";
-pub const ENV_SHARE_PREFIX: &str = "FLETCH_BOX_SHARE_";
-/// The roots init can mount a share under: the image ships both as empty
+/// The roots a share can be mounted under: the image ships both as empty
 /// mountpoints.
 pub const SHARE_ROOTS: &[&str] = &["/Users", "/Volumes"];
 
 /// The virtio-fs tag of share `n`.
 pub fn share_tag(n: usize) -> String {
     format!("fletch-share-{n}")
+}
+
+/// Mounts the folders the host shares with the guest, run as root with
+/// `<tag> <ro|rw> <path>` per share: each virtio-fs device at its own host
+/// path, in the order given (the host lists parents before the folders inside
+/// them), a share already mounted left as it is. Read-only is enforced on the
+/// host side; `ro` here only makes the mount say so. The host runs this over
+/// the channel once the guest is up ([`mount_shares_argv`]) rather than have
+/// init read the paths from the kernel environment, which takes printable
+/// ASCII only and little of it. Init through image 0.5.2 still mounts shares
+/// named by `FLETCH_BOX_SHARES` and `FLETCH_BOX_SHARE_<n>`, which no host sets.
+pub const MOUNT_SHARES: &str = r#"set -eu
+while [ "$#" -ge 3 ]; do
+  tag=$1 mode=$2 path=$3
+  shift 3
+  mountpoint -q -- "$path" && continue
+  case "$path" in
+    /Users/?*|/Volumes/?*) ;;
+    *) echo "cannot mount $path: shared folders sit under /Users or /Volumes" >&2; exit 1;;
+  esac
+  top=${path#/}; top=/${top%%/*}
+  [ -d "$top" ] || { echo "the box image has no $top to mount $path under: update the box image" >&2; exit 1; }
+  mountpoint -q -- "$top" || mount -t tmpfs -o mode=755,nosuid,nodev tmpfs "$top"
+  mkdir -p -- "$path"
+  opts=nosuid,nodev
+  [ "$mode" = ro ] && opts="ro,$opts"
+  mount -t virtiofs -o "$opts" "$tag" "$path"
+done
+"#;
+
+/// The guest command that mounts `shares` (`(path, read-only)`, as
+/// `VmSpec::shares` lists them): [`MOUNT_SHARES`] as root, with share `n` on
+/// the device tagged [`share_tag`]`(n)`.
+pub fn mount_shares_argv(shares: &[(std::path::PathBuf, bool)]) -> Vec<String> {
+    let mut argv: Vec<String> = ["sudo", "-n", "sh", "-c", MOUNT_SHARES, "sh"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    for (n, (path, read_only)) in shares.iter().enumerate() {
+        argv.push(share_tag(n));
+        argv.push(if *read_only { "ro" } else { "rw" }.into());
+        argv.push(path.to_string_lossy().into_owned());
+    }
+    argv
 }
 
 /// A cloud box's guest (`packaging/cloud-image/entrypoint`): the port its
@@ -173,3 +210,107 @@ pub const DOCKER_SOCKET: &str = "/run/docker.sock";
 /// The ssh `Host` alias in every generated `ssh_config`, and the name in
 /// `known_hosts`.
 pub const SSH_HOST_ALIAS: &str = "box";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_mount_command_names_each_share_by_tag_mode_and_path() {
+        let shares = [
+            (
+                PathBuf::from("/Users/u/Downloads/V2 prototype · press play-html"),
+                true,
+            ),
+            (PathBuf::from("/Volumes/Work/out"), false),
+        ];
+        let argv = mount_shares_argv(&shares);
+        assert_eq!(argv[..4], ["sudo", "-n", "sh", "-c"]);
+        assert_eq!(argv[4], MOUNT_SHARES);
+        assert_eq!(
+            argv[5..],
+            [
+                "sh",
+                "fletch-share-0",
+                "ro",
+                "/Users/u/Downloads/V2 prototype · press play-html",
+                "fletch-share-1",
+                "rw",
+                "/Volumes/Work/out",
+            ]
+        );
+    }
+
+    /// [`MOUNT_SHARES`] itself, with the commands it runs replaced by ones
+    /// that record their arguments: every share is mounted from its own device
+    /// at its own path whatever the path holds, and one already mounted is
+    /// skipped. On a Mac only, where `/Users` exists as it does in the guest.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mount_script_mounts_each_share_at_its_own_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let td = tempfile::tempdir().unwrap();
+        let bin = td.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let log = td.path().join("log");
+        let stub = |name: &str, body: &str| {
+            let path = bin.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Only the share that "is mounted already" and the top directory are
+        // mountpoints.
+        stub(
+            "mountpoint",
+            r#"case "$3" in /Users|"/Users/u/already there") exit 0;; *) exit 1;; esac"#,
+        );
+        for name in ["mount", "mkdir"] {
+            stub(
+                name,
+                &format!(
+                    r#"{{ printf '%s' {name}; printf ' [%s]' "$@"; echo; }} >> '{}'"#,
+                    log.display()
+                ),
+            );
+        }
+        let shares = [
+            (
+                PathBuf::from("/Users/u/Downloads/V2 prototype · \"press\" play-html"),
+                true,
+            ),
+            (PathBuf::from("/Users/u/already there"), false),
+            (PathBuf::from("/Users/u/it's out"), false),
+        ];
+        let argv = mount_shares_argv(&shares);
+        // Past `sudo -n`.
+        let out = std::process::Command::new(&argv[2])
+            .args(&argv[3..])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "mkdir [-p] [--] [/Users/u/Downloads/V2 prototype · \"press\" play-html]\n\
+             mount [-t] [virtiofs] [-o] [ro,nosuid,nodev] [fletch-share-0] \
+             [/Users/u/Downloads/V2 prototype · \"press\" play-html]\n\
+             mkdir [-p] [--] [/Users/u/it's out]\n\
+             mount [-t] [virtiofs] [-o] [nosuid,nodev] [fletch-share-2] [/Users/u/it's out]\n"
+        );
+
+        let outside = mount_shares_argv(&[(PathBuf::from("/opt/data"), true)]);
+        let out = std::process::Command::new(&outside[2])
+            .args(&outside[3..])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("/Users or /Volumes"));
+    }
+}
