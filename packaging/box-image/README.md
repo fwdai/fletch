@@ -49,7 +49,7 @@ from the kernel environment (`krun_set_env`), never from argv:
 | `FLETCH_BOX_HOME` | host path of `$HOME`, from `/data/home` (mounted first; the others may lie inside it) |
 | `FLETCH_BOX_AUTHORIZED_KEY` | one OpenSSH public key line, written to `/data/ssh/authorized_keys` |
 | `FLETCH_BOX_ID` | optional, shown in log lines |
-| `FLETCH_BOX_SHARES`, `FLETCH_BOX_SHARE_<i>` | folders the user shared: `ro:<path>` or `rw:<path>`, virtio-fs device `fletch-share-<i>` mounted at `<path>` |
+| `FLETCH_BOX_SHARES`, `FLETCH_BOX_SHARE_<i>` | no host sets them any more: the kernel environment takes printable ASCII only, and little of it, so the host mounts the folders the user shared itself, over ssh once the guest is up (`fletch_box::guest::MOUNT_SHARES`: virtio-fs device `fletch-share-<i>` at the folder's own path). Init still honours them: `ro:<path>` or `rw:<path>` |
 
 | Path / port | What |
 | --- | --- |
