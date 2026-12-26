@@ -2449,6 +2449,81 @@ mod tests {
         );
     }
 
+    /// The kernel half of a folder grant inside a guarded folder (same caveats
+    /// as `seatbelt_denies_writing_git_config`), for a name with spaces and a
+    /// character outside ASCII: the granted folder reads, the read-only one
+    /// takes no write, the writable one does, and the rest of Downloads stays
+    /// closed. Run with:
+    ///   cargo test --lib seatbelt_reads_a_granted_folder_inside_downloads -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    #[cfg(target_os = "macos")]
+    fn seatbelt_reads_a_granted_folder_inside_downloads() {
+        let (_td, root, rpc, home) = sandbox_dirs();
+        let downloads = home.join("Downloads");
+        let prototype = downloads.join("V2 prototype · press play-html");
+        let out = downloads.join("out dir");
+        let other = downloads.join("other");
+        for d in [&prototype, &out, &other] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("README.md"), "hi").unwrap();
+        }
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap();
+        let (prototype, out, other) = (canon(&prototype), canon(&out), canon(&other));
+        let grants = [
+            FolderGrant {
+                path: prototype.clone(),
+                writable: false,
+            },
+            FolderGrant {
+                path: out.clone(),
+                writable: true,
+            },
+        ];
+        let profile = build_profile(
+            &root,
+            &rpc,
+            &home,
+            &CACHE,
+            None,
+            None,
+            None,
+            false,
+            None,
+            &[],
+            &grants,
+        )
+        .unwrap();
+        let run = |script: String| {
+            std::process::Command::new(SANDBOX_EXEC)
+                .args(profile_args(&profile))
+                .args(["/bin/sh", "-c", &script])
+                .status()
+                .expect("sandbox-exec")
+                .success()
+        };
+        let reads = |dir: &Path| {
+            run(format!(
+                "ls '{0}' >/dev/null && cat '{0}/README.md' >/dev/null",
+                dir.display()
+            ))
+        };
+        let writes = |dir: &Path| run(format!("printf x > '{}/new.txt'", dir.display()));
+
+        assert!(
+            run("true".into()),
+            "sandbox-exec did not apply the profile (it cannot nest inside another sandbox)"
+        );
+        assert!(reads(&prototype), "a granted folder must read");
+        assert!(!writes(&prototype), "a read-only grant takes no write");
+        assert!(reads(&out) && writes(&out), "a writable grant does both");
+        assert!(!reads(&other), "the rest of Downloads stays closed");
+        assert!(!run(format!(
+            "ls '{}' >/dev/null",
+            canon(&downloads).display()
+        )));
+    }
+
     /// A kernel step's checkout is the run's shared tree, outside the writable
     /// root — so the profile has to grant it (or the agent can't edit the code
     /// it was spawned for) *and* carry invariant 3 into it (or `.git/config`

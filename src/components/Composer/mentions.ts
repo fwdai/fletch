@@ -3,6 +3,8 @@
 // detection itself lives in `autocomplete/triggers.ts` (shared by all
 // sources); picking attaches the file or drills into a directory.
 
+import { isEscapedAt, TOKEN_BODY, unescapeToken } from "./autocomplete/triggers";
+
 /** A mention query is a filesystem path (resolved via `list_dir`) rather
  *  than a checkout-file search when it starts with `~`, `/`, `./` or `../`. */
 export function isFsPath(query: string): boolean {
@@ -10,14 +12,19 @@ export function isFsPath(query: string): boolean {
 }
 
 /** The `@~/…` and `@/…` paths written into `text`, tokenized like the `@`
- *  trigger (`triggerQueryAt`): mentions typed out, or left as text when the
- *  menu closed without a pick. Relative ones (`./`, `../`) are left out, since
- *  in a message they mean the checkout, not a folder on this Mac. Sentence
- *  punctuation after a path is not part of it. */
+ *  trigger (`triggerQueryAt`) and with its escapes taken off (`@~/My\ Folder`
+ *  names `~/My Folder`): mentions typed out, or left as text when the menu
+ *  closed without a pick. Relative ones (`./`, `../`) are left out, since in a
+ *  message they mean the checkout, not a folder on this Mac. Sentence
+ *  punctuation after a path is not part of it, unless escaped. */
 export function pathMentions(text: string): string[] {
   const found = new Set<string>();
-  for (const m of text.matchAll(/(?:^|\s)@([^\s@#]+)/g)) {
-    const path = m[1].replace(/[.,;:!?)\]}'"]+$/, "");
+  for (const m of text.matchAll(new RegExp(`(?:^|\\s)@(${TOKEN_BODY}+)`, "g"))) {
+    let token = m[1];
+    while (/[.,;:!?)\]}'"]$/.test(token) && !isEscapedAt(token, token.length - 1)) {
+      token = token.slice(0, -1);
+    }
+    const path = unescapeToken(token);
     if (path === "~" || path.startsWith("~/") || path.startsWith("/")) found.add(path);
   }
   return [...found];

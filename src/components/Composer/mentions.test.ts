@@ -17,6 +17,20 @@ describe("pathMentions", () => {
     ]);
   });
 
+  it("reads an escaped space, trigger char or full stop as part of the path", () => {
+    expect(
+      pathMentions("port @~/Downloads/V2\\ prototype\\ ·\\ press\\ play-html/ and stop."),
+    ).toEqual(["~/Downloads/V2 prototype · press play-html/"]);
+    expect(pathMentions("@~/a/node_modules/\\@types, @~/v1\\.")).toEqual([
+      "~/a/node_modules/@types",
+      "~/v1.",
+    ]);
+    // Two backslashes are one literal backslash, which escapes nothing after it.
+    expect(pathMentions("@~/ends\\\\, @~/two\\\nlines.")).toEqual(["~/ends\\", "~/two\nlines"]);
+    // Unescaped, the path still ends at the space.
+    expect(pathMentions("@~/Downloads/V2 prototype")).toEqual(["~/Downloads/V2"]);
+  });
+
   it("names each path once", () => {
     expect(pathMentions("@~/a and again @~/a")).toEqual(["~/a"]);
   });

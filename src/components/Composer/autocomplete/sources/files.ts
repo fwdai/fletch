@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DirListing } from "@/api";
+import { escapeToken, unescapeToken } from "@/components/Composer/autocomplete/triggers";
 import type { AcPick, AcSource } from "@/components/Composer/autocomplete/types";
 import {
   filterDirEntries,
@@ -34,7 +35,8 @@ type Action =
 
 /** The "@" source: searches the agent's checkout files, or — when the query
  *  looks like a path (`~/…`, `/…`) — navigates the real filesystem. Picking a
- *  file attaches it; picking a directory rewrites the token to drill in. */
+ *  file attaches it; picking a directory rewrites the token to drill in.
+ *  `query` is the token as written; what it names is `unescapeToken` of it. */
 export function useFileSource({
   query,
   mentionSource,
@@ -55,10 +57,11 @@ export function useFileSource({
   const enabled = !!(mentionSource || listDir);
   const canAttachDir = !!attachFsDir;
   const active = enabled ? query : null;
-  const fs = active !== null && listDir && isFsPath(active) ? splitFsPath(active) : null;
+  const typed = active === null ? null : unescapeToken(active);
+  const fs = typed !== null && listDir && isFsPath(typed) ? splitFsPath(typed) : null;
 
   const { rows, actions } = useMemo<{ rows: AcSource["rows"]; actions: Action[] }>(() => {
-    if (active === null) return { rows: [], actions: [] };
+    if (typed === null) return { rows: [], actions: [] };
     if (fs) {
       if (!fsListing || fsListing.reqDir !== fs.dir) return { rows: [], actions: [] };
       const base = fsListing.base;
@@ -69,7 +72,7 @@ export function useFileSource({
       }));
       const actions: Action[] = matched.map((e) =>
         e.is_dir
-          ? { kind: "navigate", query: joinTypedDir(fs.dir, e.name) }
+          ? { kind: "navigate", query: `${joinTypedDir(fs.dir, e.name)}/` }
           : { kind: "attach", path: base.endsWith("/") ? base + e.name : `${base}/${e.name}` },
       );
       // Inside a directory (`@~/Projects/app/`, nothing typed after the
@@ -83,7 +86,7 @@ export function useFileSource({
       return { rows, actions };
     }
     if (!mentionSource) return { rows: [], actions: [] };
-    const matched = filterFiles(files, active);
+    const matched = filterFiles(files, typed);
     return {
       rows: matched.map((p) => {
         const i = p.lastIndexOf("/");
@@ -97,9 +100,9 @@ export function useFileSource({
       }),
       actions: matched.map((p) => ({ kind: "attach", path: p })),
     };
-    // `active`/`fs` recreate each render; depend on their primitive fields.
+    // `typed`/`fs` recreate each render; depend on their primitive fields.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, fs?.dir, fs?.partial, fsListing, files, mentionSource, canAttachDir]);
+  }, [typed, fs?.dir, fs?.partial, fsListing, files, mentionSource, canAttachDir]);
 
   // Checkout mode: refetch the list each time the source opens (ref-held so
   // an inline `mentionSource` prop doesn't refire the effect).
@@ -151,9 +154,10 @@ export function useFileSource({
       attachFsDir?.(a.path);
       return { replace: "" };
     }
-    // Drill into the directory: keep the "@" and the new path; caret lands at
-    // the end so the next keystroke continues from inside it.
-    return { replace: `@${a.query}` };
+    // Drill into the directory: keep the "@" and the new path, written so a
+    // name with a space in it stays one token; the caret lands at the end,
+    // inside the directory, where its own row comes first.
+    return { replace: `@${escapeToken(a.query)}` };
   };
 
   return { trigger: "@", heading: "Attach file", query: active, rows, pick };
