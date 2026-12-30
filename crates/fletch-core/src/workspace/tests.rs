@@ -373,8 +373,8 @@ fn persists_across_instances_and_rests_at_idle() {
 }
 
 #[test]
-fn pending_messages_round_trip_and_scoped_delete() {
-    use crate::message_queue::PendingMsg;
+fn the_stored_queue_is_replaced_whole_and_reads_back_as_written() {
+    use crate::message_queue::{PendingMsg, StoredQueue};
     let db = test_db();
     seed_repo(&db, "/r");
     let wm = WorkspaceManager::new(db);
@@ -390,49 +390,54 @@ fn pending_messages_round_trip_and_scoped_delete() {
     let pm = |id: &str, text: &str| PendingMsg {
         turn_id: id.into(),
         text: text.into(),
-        attachments: vec![],
+        attachments: vec![format!("/files/{id}.png")],
+    };
+    let store = |parked: bool, messages: Vec<PendingMsg>| {
+        wm.store_pending_messages("yosemite", &StoredQueue { parked, messages })
+            .unwrap();
+    };
+    let stored = || -> Vec<PendingMsg> {
+        wm.read_all_pending_messages()
+            .unwrap()
+            .into_iter()
+            .map(|(workspace, msg)| {
+                assert_eq!(workspace, "yosemite");
+                msg
+            })
+            .collect()
     };
 
-    // Enqueue three follow-ups; they read back for this workspace in seq order.
-    wm.enqueue_pending_message("yosemite", &pm("t1", "first"))
-        .unwrap();
-    wm.enqueue_pending_message("yosemite", &pm("t2", "second"))
-        .unwrap();
-    wm.enqueue_pending_message("yosemite", &pm("t3", "third"))
-        .unwrap();
+    // In the order given, text and attachments intact.
+    let first = vec![pm("t1", "first"), pm("t2", "second"), pm("t3", "third")];
+    store(false, first.clone());
+    assert_eq!(stored(), first);
+    assert!(wm.read_parked_queues().unwrap().is_empty());
 
-    let all = wm.read_all_pending_messages().unwrap();
-    let ids: Vec<_> = all
-        .iter()
-        .map(|(w, m)| (w.as_str(), m.turn_id.as_str()))
-        .collect();
-    assert_eq!(
-        ids,
-        vec![("yosemite", "t1"), ("yosemite", "t2"), ("yosemite", "t3")]
-    );
+    // A later state of the queue replaces the earlier one outright: a message
+    // put back at its head reads back first, one that went out is gone, and
+    // one already stored under the same turn id carries its new text.
+    let second = vec![pm("t0", "put back"), pm("t3", "third, merged")];
+    store(true, second.clone());
+    assert_eq!(stored(), second);
+    assert_eq!(wm.read_parked_queues().unwrap(), ["yosemite"]);
 
-    // A flush delivered t1/t2 while t3 arrived during the delivery window
-    // (still queued): delete-except-keep drops the delivered rows, keeps t3.
-    wm.delete_pending_messages_except("yosemite", &["t3".to_string()])
-        .unwrap();
-    let after = wm.read_all_pending_messages().unwrap();
-    assert_eq!(after.len(), 1);
-    assert_eq!(after[0].1.turn_id, "t3");
-
-    // Empty keep clears the rest (the normal full-drain flush).
-    wm.delete_pending_messages_except("yosemite", &[]).unwrap();
-    assert!(wm.read_all_pending_messages().unwrap().is_empty());
+    // Unstopped again, and then empty.
+    store(false, second.clone());
+    assert_eq!(stored(), second);
+    assert!(wm.read_parked_queues().unwrap().is_empty());
+    store(false, vec![]);
+    assert!(stored().is_empty());
 
     // clear wipes whatever remains (teardown path).
-    wm.enqueue_pending_message("yosemite", &pm("t4", "again"))
-        .unwrap();
+    store(true, first);
     wm.clear_pending_messages("yosemite").unwrap();
-    assert!(wm.read_all_pending_messages().unwrap().is_empty());
+    assert!(stored().is_empty());
+    assert!(wm.read_parked_queues().unwrap().is_empty());
 }
 
 #[test]
 fn pending_messages_excluded_for_archived_workspace() {
-    use crate::message_queue::PendingMsg;
+    use crate::message_queue::{PendingMsg, StoredQueue};
     let db = test_db();
     seed_repo(&db, "/r");
     let wm = WorkspaceManager::new(db.clone());
@@ -444,12 +449,15 @@ fn pending_messages_excluded_for_archived_workspace() {
         "task".into(),
     );
     wm.add_agent(&mut rec).unwrap();
-    wm.enqueue_pending_message(
+    wm.store_pending_messages(
         "yosemite",
-        &PendingMsg {
-            turn_id: "t1".into(),
-            text: "hi".into(),
-            attachments: vec![],
+        &StoredQueue {
+            parked: true,
+            messages: vec![PendingMsg {
+                turn_id: "t1".into(),
+                text: "hi".into(),
+                attachments: vec![],
+            }],
         },
     )
     .unwrap();
@@ -463,6 +471,7 @@ fn pending_messages_excluded_for_archived_workspace() {
         )
         .unwrap();
     assert!(wm.read_all_pending_messages().unwrap().is_empty());
+    assert!(wm.read_parked_queues().unwrap().is_empty());
 }
 
 #[test]

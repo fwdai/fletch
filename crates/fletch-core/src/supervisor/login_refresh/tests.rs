@@ -215,12 +215,30 @@ async fn a_launch_takes_the_token_resolved_ahead_of_it() {
         Prefetched {
             at_ms: crate::agent::host_login::now_ms(),
             account: None,
-            token: Ok(Some(AccessToken::for_test("kept", 7))),
+            token: Some(AccessToken::for_test("kept", 7)),
         },
     );
     let token = sup.launch_login("a1", &record).await.unwrap().unwrap();
     assert_eq!(token.secret(), "kept");
     assert!(!sup.logins.lock().prefetched.contains_key("a1"));
+}
+
+/// Only the account providers' logins are read before a launch. Any other
+/// provider's is not the host's to judge from its probe (a key in the shell,
+/// a model that needs none), so its launch goes ahead and its CLI has the
+/// last word. The composer's promise to hold a first message for a sign-in
+/// follows this (`launchWaitsForSignIn` in the app).
+#[tokio::test]
+async fn a_provider_without_accounts_is_launched_without_reading_its_login() {
+    let sup = test_supervisor();
+    for provider in ["opencode", "pi", "cursor"] {
+        let mut record = crate::supervisor::tests::record_with_status("a1", AgentStatus::Idle);
+        record.provider = provider.into();
+        assert!(
+            matches!(sup.launch_login("a1", &record).await, Ok(None)),
+            "{provider}"
+        );
+    }
 }
 
 /// A token kept for one account never signs in a launch stamped with
@@ -237,7 +255,7 @@ fn a_launch_under_another_stamp_ignores_the_kept_token() {
             Prefetched {
                 at_ms: crate::agent::host_login::now_ms(),
                 account: None,
-                token: Ok(Some(AccessToken::for_test("kept", 7))),
+                token: Some(AccessToken::for_test("kept", 7)),
             },
         );
         let launch = tokio::runtime::Runtime::new()
@@ -249,23 +267,59 @@ fn a_launch_under_another_stamp_ignores_the_kept_token() {
 
 /// A launch that fails keeps the rejected-token mark, so the next launch
 /// still replaces the token and the next 401 still gets its retry.
+#[test]
+fn a_failed_launch_keeps_the_rejected_mark() {
+    crate::agent::accounts::with_test_root(|_| {
+        let sup = test_supervisor();
+        let mut record = crate::supervisor::tests::record_with_status("a1", AgentStatus::Idle);
+        record.account = Some("gone".into());
+        sup.logins.lock().rejected.insert("a1".into(), 42);
+        let launch = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(sup.launch_login("a1", &record));
+        assert!(launch.is_err());
+        assert_eq!(sup.logins.lock().rejected.get("a1"), Some(&42));
+        sup.launch_succeeded("a1");
+        assert!(!sup.logins.lock().rejected.contains_key("a1"));
+    });
+}
+
+/// A refusal read while a sign-in for the account landed is read once more:
+/// the sign-in found the agent still launching and left it to this launch,
+/// which would otherwise report the login as it was. Without a sign-in in
+/// between, a refusal stands as read.
 #[tokio::test]
-async fn a_failed_launch_keeps_the_rejected_mark() {
+async fn a_login_refused_while_its_account_signed_in_is_read_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let sup = test_supervisor();
-    let record = crate::supervisor::tests::record_with_status("a1", AgentStatus::Idle);
-    sup.logins.lock().rejected.insert("a1".into(), 42);
-    sup.logins.lock().prefetched.insert(
-        "a1".into(),
-        Prefetched {
-            at_ms: crate::agent::host_login::now_ms(),
-            account: None,
-            token: Err("offline".into()),
-        },
-    );
-    assert!(sup.launch_login("a1", &record).await.is_err());
-    assert_eq!(sup.logins.lock().rejected.get("a1"), Some(&42));
-    sup.launch_succeeded("a1");
-    assert!(!sup.logins.lock().rejected.contains_key("a1"));
+    let mut record = crate::supervisor::tests::record_with_status("a1", AgentStatus::Idle);
+    record.account = Some("work".into());
+    let owed = || Err(Error::SignInOwed("the login is gone".into()));
+
+    let reads = AtomicUsize::new(0);
+    let login = sup
+        .read_past_a_sign_in(&record, || async {
+            if reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                sup.note_sign_in("claude", Some("work"));
+                return owed();
+            }
+            Ok(Some(AccessToken::for_test("fresh", 7)))
+        })
+        .await;
+    assert_eq!(login.unwrap().unwrap().secret(), "fresh");
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    let reads = AtomicUsize::new(0);
+    let login = sup
+        .read_past_a_sign_in(&record, || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            // Another account's sign-in says nothing about this one.
+            sup.note_sign_in("claude", Some("home"));
+            owed()
+        })
+        .await;
+    assert!(login.unwrap_err().owes_sign_in());
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
 }
 
 #[test]

@@ -7,7 +7,8 @@ use crate::agent::Agent;
 use crate::host::sink::RecordingSink;
 use crate::supervisor::login_refresh::LoginVerdict;
 use crate::supervisor::tests::{
-    committed_repo, record_in_checkouts, record_with_status, test_supervisor,
+    committed_repo, handed, record_in_checkouts, record_with_status, scripted_process,
+    test_supervisor,
 };
 use crate::workspace::AgentStatus;
 
@@ -910,36 +911,824 @@ fn a_spawn_picks_a_signed_in_account() {
     in_root(|root| async move {
         signed_in(&root, "home");
         assert_eq!(
-            chosen_account("claude", " home ").await.unwrap().as_deref(),
+            chosen_account("claude", " home ").unwrap().as_deref(),
             Some("home")
         );
     });
 }
 
 #[test]
-fn a_spawn_picking_a_missing_or_signed_out_account_is_refused() {
-    in_root(|root| async move {
-        signed_out(&root, "home");
-        let missing = chosen_account("claude", "work")
-            .await
-            .unwrap_err()
-            .to_string();
+fn a_spawn_picking_a_missing_account_is_refused() {
+    in_root(|_| async move {
+        let missing = chosen_account("claude", "work").unwrap_err().to_string();
         assert!(
             missing.contains("No claude account named `work`"),
             "{missing}"
         );
-        let out = chosen_account("claude", "home")
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(out.contains("`home` account isn't signed in"), "{out}");
-        let none = chosen_account("cursor", "home")
-            .await
-            .unwrap_err()
-            .to_string();
+        let none = chosen_account("cursor", "home").unwrap_err().to_string();
         assert!(none.contains("no accounts"), "{none}");
+    });
+}
+
+/// A signed-out pick is stamped like the active account would be: the
+/// workspace is made and its launch asks for the sign-in.
+#[test]
+fn a_spawn_picking_a_signed_out_account_is_stamped_with_it() {
+    in_root(|root| async move {
+        signed_out(&root, "home");
+        assert_eq!(
+            chosen_account("claude", "home").unwrap().as_deref(),
+            Some("home")
+        );
     });
 }
 
 #[cfg(target_os = "macos")]
 mod launched;
+
+/// A launch refused because its login is gone, as it is stored on the agent.
+fn owed() -> String {
+    Error::from(crate::agent::host_login::claude::LoginError::Revoked).to_string()
+}
+
+const HELD: &str = "held for the sign-in";
+
+/// Give the managed account `id` of `provider` a login, as its sign-in would.
+fn sign_in(root: &Path, provider: &str, id: &str) {
+    match provider {
+        "codex" => {
+            let dir = root.join("codex").join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let auth = serde_json::json!({
+                "OPENAI_API_KEY": null,
+                "tokens": {"access_token": "x", "refresh_token": "y"},
+                "auth_mode": "chatgpt",
+            });
+            std::fs::write(dir.join("auth.json"), auth.to_string()).unwrap();
+        }
+        _ => signed_in(root, id),
+    }
+}
+
+/// A resting agent of `provider` whose every launch is taken by a scripted
+/// process, with the file that process appends what it is handed to: a launch
+/// goes all the way through, login gate included. On the `work` account when
+/// the provider has accounts.
+async fn launchable(
+    dir: &Path,
+    provider: &str,
+) -> (Arc<Supervisor>, Arc<EngineCtx>, tempfile::TempDir, PathBuf) {
+    let (ctx, _sink, db_dir) = crate::host::ctx::test_ctx();
+    let (sup, log) = supervisor_over(&ctx, dir);
+    let checkout = committed_repo(dir, "repo").await;
+    let mut record = record_in_checkouts(&sup, AGENT, std::slice::from_ref(&checkout));
+    record.provider = provider.into();
+    record.account = accounts::supports_accounts(provider).then(|| "work".into());
+    sup.workspace.add_agent(&mut record).unwrap();
+    (sup, ctx, db_dir, log)
+}
+
+/// A supervisor over `ctx`'s database, as a boot makes it: the messages
+/// stored as still to deliver are back in its queue. Every launch of the
+/// agent is taken by a scripted process (`launchable`).
+fn supervisor_over(ctx: &Arc<EngineCtx>, dir: &Path) -> (Arc<Supervisor>, PathBuf) {
+    let sup = Arc::new(Supervisor::new(Arc::new(
+        crate::workspace::WorkspaceManager::new(ctx.db.clone()),
+    )));
+    ctx.set_supervisor(sup.clone());
+    sup.rehydrate_pending_messages();
+    let log = scripted_process(&sup, AGENT, dir, Some(far_future_ms()));
+    (sup, log)
+}
+
+/// The app started again over the same database: a new supervisor, with
+/// nothing of the old one's memory.
+fn restarted(ctx: &Arc<EngineCtx>, dir: &Path) -> (Arc<Supervisor>, Arc<EngineCtx>, PathBuf) {
+    let ctx = Arc::new(EngineCtx::new(
+        Arc::new(RecordingSink::new()),
+        ctx.db.clone(),
+        Box::new(|| false),
+    ));
+    let (sup, log) = supervisor_over(&ctx, dir);
+    (sup, ctx, log)
+}
+
+async fn wait_for_status(sup: &Supervisor, want: AgentStatus) {
+    for _ in 0..300 {
+        if sup.status_of(AGENT) == Some(want.clone()) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("never {want:?}: {:?}", sup.agent_record(AGENT));
+}
+
+/// The turn ids of the messages stored as still to deliver.
+fn pending(sup: &Supervisor) -> Vec<String> {
+    sup.workspace
+        .read_all_pending_messages()
+        .unwrap()
+        .into_iter()
+        .map(|(_, msg)| msg.turn_id)
+        .collect()
+}
+
+/// Whether the held message has reached a process. (A process is handed its
+/// session's opening handshake as it starts, so the file is not empty.)
+fn held_was_handed(log: &Path) -> bool {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .contains(HELD)
+}
+
+/// Send the first message to a workspace whose account has no login, and
+/// leave it as the refused launch does: in `Error`, a sign-in owed, the
+/// message held and stored, and no process made.
+async fn sent_while_signed_out(
+    root: &Path,
+    dir: &Path,
+    provider: &str,
+) -> (Arc<Supervisor>, Arc<EngineCtx>, tempfile::TempDir, PathBuf) {
+    std::fs::create_dir_all(root.join(provider).join("work")).unwrap();
+    let (sup, ctx, db, log) = launchable(dir, provider).await;
+
+    let held = sup
+        .clone()
+        .send_user_message(&ctx, AGENT, "t-held", HELD, &[])
+        .await
+        .unwrap();
+    assert!(held, "no process to take it");
+    wait_for_status(&sup, AgentStatus::Error).await;
+
+    let record = sup.agent_record(AGENT).unwrap();
+    assert_eq!(
+        record.error_kind.as_deref(),
+        Some("auth"),
+        "{:?}",
+        record.last_error
+    );
+    assert!(sup.agents.lock().is_empty(), "no login, no process");
+    assert_eq!(sup.message_queue.lock().turn_ids(AGENT), ["t-held"]);
+    assert_eq!(pending(&sup), ["t-held"]);
+    assert!(!held_was_handed(&log));
+    (sup, ctx, db, log)
+}
+
+/// The whole path, for either account provider: a first message sent to a
+/// workspace whose account has no login is held by the refused launch, and
+/// the sign-in launches the workspace and delivers it, once. A recovery that
+/// launched nothing would leave the process waiting for a message forever.
+async fn a_sign_in_delivers_the_held_message_once(root: PathBuf, provider: &'static str) {
+    let td = tempfile::tempdir().unwrap();
+    let (sup, ctx, _db, log) = sent_while_signed_out(&root, td.path(), provider).await;
+
+    sign_in(&root, provider, "work");
+    let resumed = sup
+        .sign_in_ended(&ctx, provider, Some("work"), true)
+        .await
+        .unwrap();
+
+    assert_eq!(resumed, 1);
+    assert_eq!(handed(&log, HELD, 1).await, 1);
+    for _ in 0..300 {
+        if pending(&sup).is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(pending(&sup).is_empty(), "delivered, so no longer stored");
+    assert!(sup.message_queue.lock().is_empty(AGENT));
+    assert_eq!(sup.workspace.agent(AGENT).unwrap().last_error, None);
+    assert_eq!(sup.status_of(AGENT), Some(AgentStatus::Running));
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert_eq!(handed(&log, HELD, 1).await, 1, "and only once");
+}
+
+#[test]
+fn a_claude_sign_in_delivers_the_message_its_launch_held() {
+    in_root(|root| a_sign_in_delivers_the_held_message_once(root, "claude"));
+}
+
+/// A codex account with no credential is refused at the launch too. Launched
+/// without one, its first turn would take the message and fail on the CLI's
+/// own login error, with nothing left to deliver after the sign-in.
+#[test]
+fn a_codex_sign_in_delivers_the_message_its_launch_held() {
+    in_root(|root| a_sign_in_delivers_the_held_message_once(root, "codex"));
+}
+
+/// A message the user stopped stays held through the sign-in: the workspace
+/// comes back, and the message waits for the user to send again.
+#[test]
+fn a_stopped_message_stays_held_through_the_sign_in() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, ctx, _db, log) = sent_while_signed_out(&root, td.path(), "claude").await;
+        sup.clone().stop_agent(ctx.clone(), AGENT).await.unwrap();
+
+        signed_in(&root, "work");
+        sup.sign_in_ended(&ctx, "claude", Some("work"), true)
+            .await
+            .unwrap();
+        wait_for_status(&sup, AgentStatus::Idle).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        assert!(!held_was_handed(&log), "the stop holds the message");
+        assert_eq!(sup.message_queue.lock().turn_ids(AGENT), ["t-held"]);
+
+        // The user's next message is the resume: both go out, once.
+        sup.clone()
+            .send_user_message(&ctx, AGENT, "t-next", "and now this", &[])
+            .await
+            .unwrap();
+        assert_eq!(handed(&log, HELD, 1).await, 1);
+        assert_eq!(handed(&log, "and now this", 1).await, 1);
+    });
+}
+
+/// The stop is stored with the message it holds. The app started again
+/// before the sign-in still has a stopped message: the sign-in brings the
+/// workspace back and sends nothing, and the user's next message releases it.
+#[test]
+fn a_stopped_message_stays_held_through_a_restart_and_the_sign_in() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, ctx, _db, _log) = sent_while_signed_out(&root, td.path(), "claude").await;
+        sup.clone().stop_agent(ctx.clone(), AGENT).await.unwrap();
+        drop(sup);
+
+        let (sup, ctx, log) = restarted(&ctx, td.path());
+        assert!(sup.message_queue.lock().is_parked(AGENT));
+        signed_in(&root, "work");
+        sup.sign_in_ended(&ctx, "claude", Some("work"), true)
+            .await
+            .unwrap();
+        wait_for_status(&sup, AgentStatus::Idle).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        assert!(!held_was_handed(&log), "the stop holds the message");
+        assert_eq!(pending(&sup), ["t-held"]);
+
+        sup.clone()
+            .send_user_message(&ctx, AGENT, "t-next", "and now this", &[])
+            .await
+            .unwrap();
+        assert_eq!(handed(&log, HELD, 1).await, 1);
+        assert_eq!(handed(&log, "and now this", 1).await, 1);
+    });
+}
+
+/// The same for a stop made while the sign-in's launch is under way: whoever
+/// asked for the launch delivers nothing after it, so the stop is not read a
+/// second time and found gone.
+#[test]
+fn a_stop_during_the_launch_a_sign_in_started_holds_the_message() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, ctx, _db, log) = sent_while_signed_out(&root, td.path(), "claude").await;
+        signed_in(&root, "work");
+
+        // The launch waits on the lifecycle lock held here.
+        let parked = sup.agent_lifecycle.lock().await;
+        sup.sign_in_ended(&ctx, "claude", Some("work"), true)
+            .await
+            .unwrap();
+        sup.clone().stop_agent(ctx.clone(), AGENT).await.unwrap();
+        drop(parked);
+        wait_for_status(&sup, AgentStatus::Idle).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        assert!(!held_was_handed(&log), "the stop holds the message");
+        assert_eq!(sup.message_queue.lock().turn_ids(AGENT), ["t-held"]);
+    });
+}
+
+/// One stop holds the message however many recoveries are bringing the
+/// session back: Try again beside the sign-in's own. The first launch reads
+/// the stop; the recovery behind it finds the process up and the message
+/// still the stopped one, not a message nobody owns.
+#[test]
+fn a_stop_holds_the_message_through_two_recoveries_at_once() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, ctx, _db, log) = sent_while_signed_out(&root, td.path(), "claude").await;
+        signed_in(&root, "work");
+
+        // Both wait on the lifecycle lock held here, Try again first.
+        let parked = sup.agent_lifecycle.lock().await;
+        let retry = tokio::spawn(sup.clone().resume_agent(ctx.clone(), AGENT));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        sup.sign_in_ended(&ctx, "claude", Some("work"), true)
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        sup.clone().stop_agent(ctx.clone(), AGENT).await.unwrap();
+        drop(parked);
+        retry.await.unwrap().unwrap();
+        wait_for_status(&sup, AgentStatus::Idle).await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        assert!(!held_was_handed(&log), "the stop holds the message");
+        assert_eq!(sup.message_queue.lock().turn_ids(AGENT), ["t-held"]);
+
+        // Sending again is what releases it.
+        sup.clone()
+            .send_user_message(&ctx, AGENT, "t-next", "and now this", &[])
+            .await
+            .unwrap();
+        assert_eq!(handed(&log, HELD, 1).await, 1);
+    });
+}
+
+/// A login read ahead of a launch and found gone is not kept for it: the
+/// account may be signed in by the time the launch comes (a sign-in started
+/// from the draft and finished while the checkout was made), and no later
+/// sign-in would come to put it right.
+#[test]
+fn a_login_refused_ahead_of_a_launch_is_read_again_by_the_launch() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        signed_out(&root, "work");
+        let (sup, ctx, _db, _log) = launchable(td.path(), "claude").await;
+
+        let ahead = sup.prefetch_login(AGENT).await.unwrap_err();
+        assert!(ahead.owes_sign_in(), "{ahead}");
+        assert!(!sup.logins.lock().prefetched.contains_key(AGENT));
+
+        signed_in(&root, "work");
+        sup.clone().resume_agent(ctx, AGENT).await.unwrap();
+
+        assert_eq!(sup.status_of(AGENT), Some(AgentStatus::Idle));
+        assert_eq!(sup.workspace.agent(AGENT).unwrap().last_error, None);
+        assert!(sup.agents.lock().contains_key(AGENT));
+    });
+}
+
+/// A claude session whose login the API refused twice in one turn, left as
+/// the give-up leaves it: in `Error`, a sign-in owed, the process (returned)
+/// still up on its dead token, and the turn it gave up on held and stored
+/// like a message no launch ever took.
+async fn gave_up_mid_session(
+    root: &Path,
+    dir: &Path,
+) -> (
+    Arc<Supervisor>,
+    Arc<EngineCtx>,
+    tempfile::TempDir,
+    PathBuf,
+    Arc<Agent>,
+) {
+    gave_up_with_a_follow_up(root, dir, None).await
+}
+
+const FOLLOW_UP: &str = "and then this";
+
+fn message(turn_id: &str, text: &str) -> crate::message_queue::PendingMsg {
+    crate::message_queue::PendingMsg {
+        turn_id: turn_id.into(),
+        text: text.into(),
+        attachments: Vec::new(),
+    }
+}
+
+/// Where the process `gave_up_mid_session` leaves up appends what it is
+/// handed.
+fn refused_process_log(dir: &Path) -> PathBuf {
+    dir.join("refused-process.log")
+}
+
+/// What that process was handed after its session's opening handshake:
+/// nothing, for as long as no message reaches the refused login.
+fn handed_to_refused_process(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(refused_process_log(dir))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.contains(r#""subtype":"initialize""#))
+        .map(str::to_string)
+        .collect()
+}
+
+/// [`gave_up_mid_session`], with `follow_up` sent while the refused turn
+/// ran and so held behind it. The turn's end is played as the stream plays
+/// it: the queue is drained for the process once the turn closes, and the
+/// refused turn is held again after that. The drain's delivery waits on the
+/// delivery lock, held here until both are done, so it runs with the whole
+/// queue in front of it.
+async fn gave_up_with_a_follow_up(
+    root: &Path,
+    dir: &Path,
+    follow_up: Option<&str>,
+) -> (
+    Arc<Supervisor>,
+    Arc<EngineCtx>,
+    tempfile::TempDir,
+    PathBuf,
+    Arc<Agent>,
+) {
+    signed_out(root, "work");
+    let (sup, ctx, db, log) = launchable(dir, "claude").await;
+    let script = format!("cat >> '{}'", refused_process_log(dir).display());
+    let original = Arc::new(Agent::over_process(
+        Path::new("/bin/sh"),
+        &["-c".to_string(), script],
+        dir,
+        Some(1),
+        |_| {},
+    ));
+    sup.agents.lock().insert(AGENT.into(), original.clone());
+    sup.statuses.lock().insert(AGENT.into(), AgentStatus::Idle);
+    let turn = message("t-owed", HELD);
+    sup.remember_turn(AGENT, &turn);
+    assert_eq!(
+        sup.observe_login(AGENT, &rejected_result()),
+        LoginVerdict::Retrying
+    );
+    // The retry, played: relaunched and handed the turn again.
+    sup.change_queue(AGENT, |queue| {
+        queue.drain_coalesced(AGENT);
+        queue.delivered(AGENT);
+    });
+    sup.respawn_pending.lock().remove(AGENT);
+    sup.remember_turn(AGENT, &turn);
+    let mut held = vec!["t-owed"];
+    if let Some(text) = follow_up {
+        sup.change_queue(AGENT, |queue| {
+            queue.enqueue(AGENT, message("t-follow-up", text))
+        });
+        held.push("t-follow-up");
+    }
+    assert_eq!(
+        sup.observe_login(AGENT, &rejected_result()),
+        LoginVerdict::GaveUp
+    );
+    let refused = sup.delivered_turn(AGENT);
+    let delivering = sup.lock_delivery(AGENT).await;
+    crate::supervisor::messaging::drain_message_queue(&sup, &ctx, AGENT);
+    sup.report_login_failure(&ctx, AGENT, refused);
+    drop(delivering);
+    // Long enough for the drain's delivery to have run.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let record = sup.agent_record(AGENT).unwrap();
+    assert_eq!(record.status, AgentStatus::Error);
+    assert_eq!(record.error_kind.as_deref(), Some("auth"));
+    assert_eq!(sup.message_queue.lock().turn_ids(AGENT), held);
+    assert_eq!(pending(&sup), held);
+    assert_eq!(
+        handed_to_refused_process(dir),
+        [""; 0],
+        "the process on the refused login is handed nothing"
+    );
+    (sup, ctx, db, log, original)
+}
+
+/// The refused turn and the follow-up held behind it reached a process, in
+/// the order they were sent, once each.
+async fn both_were_handed_in_order(log: &Path) {
+    assert_eq!(handed(log, HELD, 1).await, 1);
+    assert_eq!(handed(log, FOLLOW_UP, 1).await, 1);
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let all = std::fs::read_to_string(log).unwrap();
+    assert_eq!(all.matches(HELD).count(), 1, "once");
+    assert_eq!(all.matches(FOLLOW_UP).count(), 1, "once");
+    assert!(all.find(HELD) < all.find(FOLLOW_UP), "in send order");
+}
+
+/// A follow-up was held behind the turn the login gave up on. Neither goes
+/// to the process on the refused login, at the turn's end or after; the
+/// sign-in's relaunch takes both, the refused turn first. The same when the
+/// app was started again in between: the stored queue is the queue.
+async fn a_sign_in_delivers_the_refused_turn_ahead_of_its_follow_up(root: PathBuf, restart: bool) {
+    let td = tempfile::tempdir().unwrap();
+    let (mut sup, mut ctx, _db, mut log, original) =
+        gave_up_with_a_follow_up(&root, td.path(), Some(FOLLOW_UP)).await;
+    if restart {
+        drop(original);
+        (sup, ctx, log) = restarted(&ctx, td.path());
+        assert_eq!(
+            sup.message_queue.lock().turn_ids(AGENT),
+            ["t-owed", "t-follow-up"]
+        );
+    }
+
+    signed_in(&root, "work");
+    let resumed = sup.sign_in_ended(&ctx, "claude", Some("work"), true).await;
+
+    assert_eq!(resumed.unwrap(), 1);
+    both_were_handed_in_order(&log).await;
+    assert!(pending(&sup).is_empty(), "delivered, so no longer stored");
+    assert_eq!(handed_to_refused_process(td.path()), [""; 0]);
+}
+
+#[test]
+fn a_sign_in_delivers_the_refused_turn_ahead_of_its_follow_up_in_one_run() {
+    in_root(|root| a_sign_in_delivers_the_refused_turn_ahead_of_its_follow_up(root, false));
+}
+
+#[test]
+fn a_sign_in_delivers_the_refused_turn_ahead_of_its_follow_up_after_a_restart() {
+    in_root(|root| a_sign_in_delivers_the_refused_turn_ahead_of_its_follow_up(root, true));
+}
+
+/// A message sent to a session whose process is still up on its refused
+/// login is not handed to that process. While the account stays signed out
+/// it is held behind the refused turn; once the account has a login, sending
+/// is enough to bring the session back on it, with all of it delivered in
+/// order.
+#[test]
+fn a_message_to_a_process_on_a_refused_login_is_held_for_its_relaunch() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, ctx, _db, log, original) = gave_up_mid_session(&root, td.path()).await;
+        let send = |turn_id: &'static str, text: &'static str| {
+            sup.clone()
+                .send_user_message(&ctx, AGENT, turn_id, text, &[])
+        };
+        let handed_to_refused = || handed_to_refused_process(td.path());
+
+        assert!(send("t-early", "while signed out").await.unwrap(), "held");
+        wait_for_status(&sup, AgentStatus::Error).await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert_eq!(handed_to_refused(), [""; 0]);
+        assert!(!held_was_handed(&log));
+        assert_eq!(pending(&sup), ["t-owed", "t-early"]);
+        assert_eq!(
+            sup.agent_record(AGENT).unwrap().error_kind.as_deref(),
+            Some("auth"),
+            "the sign-in is still what it waits on"
+        );
+
+        // Held for the relaunch, or written into the turn a relaunch ahead
+        // of the routing already started (this process's token is long
+        // lapsed, `relaunch_if_login_due`): after the two held, either way.
+        signed_in(&root, "work");
+        send("t-follow-up", FOLLOW_UP).await.unwrap();
+
+        both_were_handed_in_order(&log).await;
+        assert_eq!(handed(&log, "while signed out", 1).await, 1);
+        assert_eq!(handed_to_refused(), [""; 0]);
+        assert!(!Arc::ptr_eq(
+            sup.agents.lock().get(AGENT).unwrap(),
+            &original
+        ));
+        assert!(pending(&sup).is_empty());
+    });
+}
+
+/// The sign-in for the `work` account lands, and the turn its login gave up
+/// on reaches the process the sign-in brought up, once.
+async fn the_sign_in_delivers_the_turn_once(
+    root: &Path,
+    sup: &Arc<Supervisor>,
+    ctx: &Arc<EngineCtx>,
+    log: &Path,
+) {
+    signed_in(root, "work");
+    let resumed = sup
+        .sign_in_ended(ctx, "claude", Some("work"), true)
+        .await
+        .unwrap();
+
+    assert_eq!(resumed, 1);
+    assert_eq!(handed(log, HELD, 1).await, 1);
+    assert_eq!(sup.workspace.agent(AGENT).unwrap().last_error, None);
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert_eq!(handed(log, HELD, 1).await, 1, "and only once");
+}
+
+/// A login the API refused twice mid-session leaves the process up on its
+/// dead token (`report_login_failure`). A retry while the account is still
+/// signed out fails without taking that process down; the sign-in relaunches
+/// it on the new login and sends the turn the old one gave up on, once.
+#[test]
+fn a_sign_in_relaunches_a_process_whose_login_gave_up() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, ctx, _db, log, original) = gave_up_mid_session(&root, td.path()).await;
+        let still_original =
+            |sup: &Supervisor| Arc::ptr_eq(sup.agents.lock().get(AGENT).unwrap(), &original);
+
+        let retried = sup.clone().resume_agent(ctx.clone(), AGENT).await;
+        assert!(retried.unwrap_err().owes_sign_in());
+        assert!(still_original(&sup), "nothing to relaunch it on yet");
+        assert_eq!(
+            sup.agent_record(AGENT).unwrap().error_kind.as_deref(),
+            Some("auth")
+        );
+        assert!(!held_was_handed(&log));
+
+        the_sign_in_delivers_the_turn_once(&root, &sup, &ctx, &log).await;
+        assert!(!still_original(&sup), "relaunched on the new login");
+    });
+}
+
+/// Two recoveries of the same refused process at once (the sign-in's and a
+/// message's, say) relaunch it once: the one behind finds the process that
+/// takes messages already there.
+#[test]
+fn two_revives_of_a_refused_process_relaunch_it_once() {
+    use crate::supervisor::lifecycle::Revived;
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, ctx, _db, log, _original) = gave_up_mid_session(&root, td.path()).await;
+        signed_in(&root, "work");
+        let revive = || {
+            let (sup, ctx) = (sup.clone(), ctx.clone());
+            tokio::spawn(async move { sup.revive(&ctx, AGENT).await })
+        };
+
+        // Both have seen the refused process, and wait on the lock held here.
+        let parked = sup.agent_lifecycle.lock().await;
+        let (first, second) = (revive(), revive());
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        drop(parked);
+        let mut outcomes = [
+            first.await.unwrap().unwrap(),
+            second.await.unwrap().unwrap(),
+        ];
+        outcomes.sort_by_key(|revived| *revived == Revived::AlreadyUp);
+
+        assert_eq!(outcomes, [Revived::Launched, Revived::AlreadyUp]);
+        assert_eq!(handed(&log, HELD, 1).await, 1);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let launches = r#""subtype":"initialize""#;
+        assert_eq!(handed(&log, launches, 1).await, 1, "one process launched");
+        assert_eq!(handed(&log, HELD, 1).await, 1, "and the turn sent once");
+    });
+}
+
+/// The process on the dead token exits before the user signs in. The
+/// sign-in still owes the turn that login gave up on: it is held in the
+/// queue, not with the process, so the launch the sign-in starts takes it.
+#[test]
+fn a_sign_in_delivers_the_refused_turn_after_its_process_exited() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, ctx, _db, log, _original) = gave_up_mid_session(&root, td.path()).await;
+
+        let generation = sup.generations.lock().get(AGENT).copied().unwrap_or(0);
+        crate::supervisor::lifecycle::apply_exit_if_current(
+            &sup,
+            &ctx,
+            AGENT,
+            generation,
+            true,
+            String::new(),
+        );
+        assert!(sup.agents.lock().is_empty(), "the process is gone");
+        assert_eq!(
+            sup.agent_record(AGENT).unwrap().error_kind.as_deref(),
+            Some("auth"),
+            "and the sign-in is still owed"
+        );
+
+        the_sign_in_delivers_the_turn_once(&root, &sup, &ctx, &log).await;
+    });
+}
+
+/// The app is quit and started again before the user signs in. The refused
+/// turn was stored when the login gave up, so the new run holds it, and the
+/// sign-in there delivers it.
+#[test]
+fn a_sign_in_delivers_the_refused_turn_after_a_restart() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, ctx, _db, _log, original) = gave_up_mid_session(&root, td.path()).await;
+        drop((sup, original));
+
+        let (sup, ctx, log) = restarted(&ctx, td.path());
+        let record = sup.agent_record(AGENT).unwrap();
+        assert_eq!(record.status, AgentStatus::Error);
+        assert_eq!(record.error_kind.as_deref(), Some("auth"));
+        assert!(sup.agents.lock().is_empty());
+        assert_eq!(sup.message_queue.lock().turn_ids(AGENT), ["t-owed"]);
+
+        the_sign_in_delivers_the_turn_once(&root, &sup, &ctx, &log).await;
+    });
+}
+
+/// A provider without accounts that refused a launch for want of a login (a
+/// box with no credential to hand its guest) is recovered the same way: its
+/// sign-in launches the workspace and delivers what it held. Nothing probes
+/// such a login per account, so a flow that did not complete moves nothing.
+#[test]
+fn a_sign_in_delivers_what_a_provider_without_accounts_held() {
+    in_root(|_root| async move {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, ctx, _db, log) = launchable(td.path(), "opencode").await;
+        let refused = crate::sandbox::provider::opencode::NO_AUTH_MSG;
+        sup.set_status(
+            &ctx,
+            AGENT,
+            AgentStatus::Error,
+            Some(Error::SignInOwed(refused.into()).to_string()),
+        );
+        sup.hold_again(
+            AGENT,
+            crate::message_queue::PendingMsg {
+                turn_id: "t-held".into(),
+                text: HELD.into(),
+                attachments: Vec::new(),
+            },
+        );
+        assert_eq!(
+            sup.agent_record(AGENT).unwrap().error_kind.as_deref(),
+            Some("auth")
+        );
+
+        let abandoned = sup.sign_in_ended(&ctx, "opencode", None, false).await;
+        assert_eq!(abandoned.unwrap(), 0);
+        assert!(!held_was_handed(&log));
+
+        let resumed = sup.sign_in_ended(&ctx, "opencode", None, true).await;
+        assert_eq!(resumed.unwrap(), 1);
+        assert_eq!(handed(&log, HELD, 1).await, 1);
+        assert_eq!(sup.workspace.agent(AGENT).unwrap().last_error, None);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert_eq!(handed(&log, HELD, 1).await, 1, "and only once");
+    });
+}
+
+/// A sign-in ends the failure of every workspace that rested on that
+/// account's login, and of no other: not one that crashed, not one whose
+/// failure only reads like a login's, not one on another account.
+#[test]
+fn a_sign_in_rests_the_workspaces_that_waited_on_it() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        signed_in(&root, "work");
+        signed_in(&root, "home");
+        let (sup, ctx, _db) = shared_db_agent(td.path()).await;
+        add_agent(&sup, td.path(), "denali", "claude", Some("work")).await;
+        add_agent(&sup, td.path(), "shasta", "claude", Some("work")).await;
+        add_agent(&sup, td.path(), "rainier", "claude", Some("home")).await;
+        const CHECKOUT: &str = "checkout of /repos/credentials failed: permission denied";
+        sup.set_status(&ctx, AGENT, AgentStatus::Error, Some(owed()));
+        sup.set_status(
+            &ctx,
+            "denali",
+            AgentStatus::Error,
+            Some("Agent process exited: exit status: 139".into()),
+        );
+        sup.set_status(&ctx, "shasta", AgentStatus::Error, Some(CHECKOUT.into()));
+        sup.set_status(&ctx, "rainier", AgentStatus::Error, Some(owed()));
+
+        let resumed = sup
+            .sign_in_ended(&ctx, "claude", Some("work"), true)
+            .await
+            .unwrap();
+
+        assert_eq!(resumed, 1);
+        assert_ne!(sup.status_of(AGENT), Some(AgentStatus::Error));
+        assert_eq!(sup.workspace.agent(AGENT).unwrap().last_error, None);
+        assert_eq!(
+            sup.status_of("denali"),
+            Some(AgentStatus::Error),
+            "a crash is not the login's to end"
+        );
+        let shasta = sup.agent_record("shasta").unwrap();
+        assert_eq!(shasta.status, AgentStatus::Error);
+        assert_eq!(shasta.error_kind, None, "no sign-in is offered for it");
+        assert_eq!(shasta.last_error.as_deref(), Some(CHECKOUT));
+        assert_eq!(
+            sup.status_of("rainier"),
+            Some(AgentStatus::Error),
+            "another account's sign-in is still owed"
+        );
+        assert!(
+            sup.agents.lock().is_empty(),
+            "nothing held, nothing launched"
+        );
+    });
+}
+
+/// What the flow's ending says is not what decides. One that failed a later
+/// step, or was closed once the browser was done, still left the account
+/// signed in, and the workspaces waiting on it carry on; one that left it
+/// signed out moves nothing, however it ended.
+#[test]
+fn a_sign_in_is_judged_by_the_login_it_left_not_by_how_the_flow_ended() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        signed_out(&root, "work");
+        let (sup, ctx, _db) = shared_db_agent(td.path()).await;
+        sup.set_status(&ctx, AGENT, AgentStatus::Error, Some(owed()));
+
+        for completed in [true, false] {
+            let resumed = sup
+                .sign_in_ended(&ctx, "claude", Some("work"), completed)
+                .await
+                .unwrap();
+            assert_eq!(resumed, 0, "still signed out (completed: {completed})");
+            assert_eq!(sup.status_of(AGENT), Some(AgentStatus::Error));
+        }
+
+        signed_in(&root, "work");
+        let resumed = sup
+            .sign_in_ended(&ctx, "claude", Some("work"), false)
+            .await
+            .unwrap();
+        assert_eq!(resumed, 1, "signed in by a flow that then failed");
+        assert_ne!(sup.status_of(AGENT), Some(AgentStatus::Error));
+    });
+}

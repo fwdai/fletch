@@ -3,11 +3,15 @@
 //! The command each one runs is pinned in [`crate::provider_login`]; the
 //! renderer only ever names a provider.
 
+use std::sync::Arc;
+
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::error::{Error, Result};
+use crate::host::EngineCtx;
 use crate::provider_login::{login_args, ProviderLoginSessions};
 use crate::pty_session::{serialize_bytes_b64, PtySession, PtySpawn};
+use crate::supervisor::Supervisor;
 
 #[derive(Clone, serde::Serialize)]
 struct LoginOutputPayload {
@@ -94,6 +98,7 @@ pub fn open_provider_login(
     let app_out = app.clone();
     let id_out = key.clone();
     let id_exit = key.clone();
+    let (provider_exit, account_exit) = (id.clone(), account.clone());
 
     // Held across the spawn so a login that dies immediately (unusable binary,
     // instant refusal) can't have its `on_exit` removal race ahead of the
@@ -137,6 +142,12 @@ pub fn open_provider_login(
             if let Some(sessions) = app.try_state::<ProviderLoginSessions>() {
                 sessions.lock().remove(&id_exit);
             }
+            resume_waiting_workspaces(
+                &app,
+                provider_exit.clone(),
+                account_exit.clone(),
+                exit.success,
+            );
             let _ = app.emit(
                 "provider-login:exit",
                 LoginExitPayload {
@@ -149,6 +160,36 @@ pub fn open_provider_login(
     )?;
     live.insert(key, session);
     Ok(())
+}
+
+/// A sign-in of `account` ended, cleanly when `completed`: if the account has
+/// a login now, the workspaces that rested on its refused login carry on, the
+/// ones holding a message with that message. Asked on every ending, since a
+/// flow closed after the browser was done, or one that failed a later step,
+/// may have signed the account in all the same: the supervisor reads the
+/// login itself (`Supervisor::sign_in_ended`). Fire-and-forget, off the PTY's
+/// exit thread.
+fn resume_waiting_workspaces(
+    app: &AppHandle,
+    provider: String,
+    account: Option<String>,
+    completed: bool,
+) {
+    let (Some(sup), Some(ctx)) = (
+        app.try_state::<Arc<Supervisor>>(),
+        app.try_state::<Arc<EngineCtx>>(),
+    ) else {
+        return;
+    };
+    let (sup, ctx) = (sup.inner().clone(), ctx.inner().clone());
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = sup
+            .sign_in_ended(&ctx, &provider, account.as_deref(), completed)
+            .await
+        {
+            tracing::warn!(error = %e, provider, "resuming workspaces after a sign-in failed");
+        }
+    });
 }
 
 /// Write bytes to a live sign-in PTY's stdin. `id` is the [`session_key`].

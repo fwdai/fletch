@@ -1,8 +1,4 @@
-import { useState } from "react";
-import type { AgentRecord } from "@/api";
-import { Icon } from "@/components/Icon";
 import { PanelToggle } from "@/components/PanelToggle";
-import { Button } from "@/components/ui/Button";
 import { providerLabel } from "@/data/providers";
 import { EMPTY_AGENTS, useAppStore } from "@/store";
 import { connectionLabel, useHostEntry } from "@/store/capabilities";
@@ -10,6 +6,7 @@ import { RunView } from "@/workflows/run/RunView";
 import { ChatView } from "./ChatView";
 import { EmptyWorkspace } from "./EmptyWorkspace";
 import { Home } from "./Home";
+import { LaunchBanner } from "./LaunchBanner";
 import { SubagentThreadView } from "./SubagentThread";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 
@@ -80,43 +77,9 @@ export function Workspace() {
   return (
     <div className="pane center fade-in" key={agent.id}>
       <WorkspaceHeader agent={agent} />
-      {agent.status === "error" && <CrashBanner agent={agent} />}
+      {agent.status === "error" && <LaunchBanner agent={agent} />}
       <SyncHealthBanner agentId={agent.id} />
       <ChatView agent={agent} />
-    </div>
-  );
-}
-
-/** Shown when an agent's process exited with an error. Surfaces the crash
- *  reason (otherwise only a red dot in the sidebar) and a Resume action —
- *  both already captured on the record / available in the store, just never
- *  rendered. Sits under the header so the transcript leading up to the crash
- *  stays visible. */
-function CrashBanner({ agent }: { agent: AgentRecord }) {
-  const resume = useAppStore((s) => s.resume);
-  // Guard against a double-click firing two concurrent resumes: status stays
-  // "error" until the backend's status event lands, so the banner (and button)
-  // linger through that window. `resume` catches internally, so on success the
-  // banner unmounts and on failure we re-enable. (Harmless no-op if it unmounts
-  // before `finally` runs.)
-  const [resuming, setResuming] = useState(false);
-  return (
-    <div className="crash-banner flex-center" role="alert">
-      <div className="crash-text">
-        <span className="crash-title">Agent stopped unexpectedly</span>
-        {agent.last_error && <span className="crash-detail">{agent.last_error}</span>}
-      </div>
-      <Button
-        variant="outline"
-        disabled={resuming}
-        onClick={() => {
-          setResuming(true);
-          void resume(agent.id).finally(() => setResuming(false));
-        }}
-      >
-        <Icon name="play" size={12} />
-        {resuming ? "Resuming…" : "Resume"}
-      </Button>
     </div>
   );
 }

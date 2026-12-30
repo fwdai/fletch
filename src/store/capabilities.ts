@@ -42,6 +42,7 @@ export {
   GATES,
   type GateName,
   gateReason,
+  hostSignInFix,
   providerReason,
   requiredOps,
 } from "./gates";

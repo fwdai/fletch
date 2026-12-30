@@ -66,19 +66,29 @@ pub(crate) fn present_api_keys() -> Vec<(String, String)> {
 }
 
 /// The credential of a multi-provider CLI (opencode, pi): a forwarded key or a
-/// login file suffices; with neither, the launch is refused with `no_auth_msg`.
+/// login file suffices; with neither, the launch is refused with `no_auth_msg`
+/// as a sign-in owed ([`no_credential`]).
 pub(crate) fn multi_provider_credential(
     api_keys: Vec<(String, String)>,
     files: Vec<CredentialFile>,
     no_auth_msg: &str,
 ) -> Result<Credential> {
     if api_keys.is_empty() && files.is_empty() {
-        return Err(Error::Other(no_auth_msg.to_string()));
+        return Err(no_credential(no_auth_msg));
     }
     Ok(Credential {
         env: api_keys,
         files,
     })
+}
+
+/// A box launch refused because the host has nothing to sign it in with. A
+/// sign-in on the host is what ends it, so it is a sign-in owed
+/// ([`Error::SignInOwed`]), like an account's missing login: the message held
+/// for the launch stays held, and the provider's sign-in delivers it
+/// (`Supervisor::sign_in_ended`).
+pub(crate) fn no_credential(no_auth_msg: &str) -> Error {
+    Error::SignInOwed(no_auth_msg.to_string())
 }
 
 #[cfg(test)]
@@ -189,11 +199,8 @@ mod tests {
                 .files,
             file
         );
-        assert_eq!(
-            multi_provider_credential(Vec::new(), Vec::new(), "no")
-                .unwrap_err()
-                .to_string(),
-            Error::Other("no".into()).to_string()
-        );
+        let refused = multi_provider_credential(Vec::new(), Vec::new(), "no").unwrap_err();
+        assert!(refused.owes_sign_in(), "a sign-in ends it: {refused}");
+        assert!(refused.to_string().ends_with("no"), "{refused}");
     }
 }

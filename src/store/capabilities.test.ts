@@ -13,6 +13,7 @@ import {
   gateReason,
   hostAccountNote,
   hostProvidersNote,
+  hostSignInFix,
   hostSkew,
   hostVersionLabel,
   providerReason,
@@ -441,6 +442,42 @@ describe("providerReason", () => {
     // `unknown` is the absence of an answer, not a claim of signed-out.
     const env = withProviders([provider({ id: "pi", auth: "unknown" })]);
     expect(providerReason(env, "pi")).toBeNull();
+  });
+});
+
+describe("hostSignInFix", () => {
+  it("quotes the host's own sign-in command for the provider", () => {
+    const env = withProviders([provider({ id: "claude", auth: "signed_out" })]);
+    expect(hostSignInFix(env, "claude")).toBe(
+      "On Cloud box: run `fletch-host provider login claude` there.",
+    );
+  });
+
+  it("says so when the provider's CLI has no login command", () => {
+    const env = withProviders([
+      provider({ id: "antigravity", auth: "signed_out", loginCommand: null }),
+    ]);
+    expect(hostSignInFix(env, "antigravity")).toBe(
+      "On Cloud box: sign it in there; its CLI has no login command.",
+    );
+  });
+
+  // The agent's own failure is what the notice is about: the handshake's
+  // answer may be older than it, or missing.
+  it("still names the host when its last answer reads otherwise or lists nothing", () => {
+    const signedIn = withProviders([provider({ id: "claude", auth: "signed_in" })]);
+    expect(hostSignInFix(signedIn, "claude")).toBe(
+      "On Cloud box: run `fletch-host provider login claude` there.",
+    );
+    expect(hostSignInFix(host(), "claude")).toBe("On Cloud box: sign it in there.");
+  });
+
+  // The host's login command signs in the provider's default login only.
+  it("sends a managed account to the host's Settings, not to the login command", () => {
+    const env = withProviders([provider({ id: "claude", auth: "signed_out" })]);
+    const fix = hostSignInFix(env, "claude", "work");
+    expect(fix).toBe("On Cloud box: sign the account work in under Settings › Providers there.");
+    expect(fix).not.toContain("fletch-host provider login");
   });
 });
 

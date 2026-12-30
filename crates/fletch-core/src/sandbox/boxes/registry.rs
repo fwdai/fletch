@@ -634,6 +634,7 @@ fn error_for_waiter(e: &Error) -> Error {
         Error::SchemaTooNew => Error::SchemaTooNew,
         Error::SandboxUnavailable(s) => Error::SandboxUnavailable(s.clone()),
         Error::CloudGone(s) => Error::CloudGone(s.clone()),
+        Error::SignInOwed(s) => Error::SignInOwed(s.clone()),
         Error::Other(s) => Error::Other(s.clone()),
         Error::Json(_) | Error::Database(_) => Error::Other(e.to_string()),
     }

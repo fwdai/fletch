@@ -91,3 +91,5 @@
 @import "./components/BootScreen/BootScreen.css";
 /* After terminal.css, whose `.xterm-slot` sizing the login terminal overrides. */
 @import "./components/SettingsScreen/ProviderLogin/ProviderLogin.css";
+/* After ProviderLogin.css, whose strip it embeds and re-spaces. */
+@import "./components/AccountSignIn/AccountSignIn.css";

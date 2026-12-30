@@ -160,6 +160,20 @@ impl Admin {
                 let args: ProviderArgs = parse(args)?;
                 provider::login_spec(&args.id)
             }
+            // The login `provider_login_command` described has ended, in the
+            // operator's terminal: what the desktop's sign-in PTY tells its
+            // own engine when it exits. The workspaces that waited on that
+            // provider's sign-in carry on if it is signed in now, and
+            // `resumed` says how many (`Supervisor::sign_in_ended`).
+            "provider_login_ended" => {
+                let args: LoginEndedArgs = parse(args)?;
+                let resumed = engine
+                    .supervisor
+                    .sign_in_ended(&engine.ctx, &args.id, None, args.completed)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({ "resumed": resumed }))
+            }
             // ── Cloud providers (`fletch_core::cloud`) ─────────────────────
             // The account a workspace's machine is made in where this host
             // cannot boot a box (`sandbox::default_workspace_type`). The
@@ -347,6 +361,14 @@ struct ProviderArgs {
     id: String,
 }
 
+/// `provider_login_ended`'s arguments: the provider, and whether its login
+/// command exited cleanly.
+#[derive(Deserialize)]
+struct LoginEndedArgs {
+    id: String,
+    completed: bool,
+}
+
 /// A cloud provider (`ProviderId::as_str`), for `cloud_disconnect`.
 #[derive(Deserialize)]
 struct CloudArgs {
@@ -378,6 +400,7 @@ mod tests {
             "devices_list",
             "add_device",
             "provider_status",
+            "provider_login_ended",
             "cloud_status",
             "cloud_connect",
             "destroy_cloud_boxes",

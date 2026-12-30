@@ -162,6 +162,10 @@ struct AgentStatusPayload {
     agent_id: String,
     status: AgentStatus,
     last_error: Option<String>,
+    /// What kind of failure `last_error` is, for an agent in `Error`
+    /// (`turn_error::error_kind`): a client offers a sign-in for `auth` and a
+    /// restart for the rest.
+    error_kind: Option<&'static str>,
     /// When the turn the agent owes its user began (`Supervisor::open_turns`),
     /// `null` while it owes none. Always present, so a client can tell a host
     /// that says no turn is open from one too old to say.
@@ -182,6 +186,7 @@ pub(super) fn emit_status(
         "agent:status",
         AgentStatusPayload {
             agent_id: agent_id.to_string(),
+            error_kind: super::turn_error::error_kind(&status, last_error.as_deref()),
             status,
             last_error,
             turn_since,
@@ -753,6 +758,7 @@ mod tests {
                         "agent_id": "fuji",
                         "status": "idle",
                         "last_error": "boom",
+                        "error_kind": null,
                         "turn_since": null
                     })
                 ),
@@ -762,6 +768,7 @@ mod tests {
                         "agent_id": "fuji",
                         "status": "spawning",
                         "last_error": null,
+                        "error_kind": null,
                         "turn_since": 4242
                     })
                 )

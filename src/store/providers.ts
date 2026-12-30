@@ -217,6 +217,14 @@ export const createProvidersSlice: SliceCreator<ProvidersSlice> = (set, get, { a
             [provider]: { ...s.providerLimits[provider], [account]: row },
           },
         }));
+        // The read found no login to ask with while the list still shows the
+        // account signed in: re-list. A login the vendor revoked is marked
+        // so by the host as this read meets it, and the probe behind the list
+        // then says signed out, for every surface that goes by the list.
+        const listed = get().providerAccounts[provider]?.find((a) => a.id === account);
+        if (row.refresh?.status === "signed_out" && listed && listed.status !== "signed_out") {
+          await get().refreshProviderAccounts();
+        }
       } finally {
         limitsRefreshes.delete(key);
         set((s) => {

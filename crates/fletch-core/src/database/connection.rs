@@ -130,6 +130,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0064_workspace_cloud_provider.sql"),
     include_str!("../../migrations/0065_purge_inherited_workspace_rows.sql"),
     include_str!("../../migrations/0066_drop_session_view.sql"),
+    include_str!("../../migrations/0067_pending_message_parked.sql"),
 ];
 
 /// The transcript log's own migrations, tracked by `transcripts.db`'s

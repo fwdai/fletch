@@ -98,6 +98,7 @@ impl Agent {
         Self::Managed(ManagedAgent {
             session,
             login_expires_at_ms,
+            login_refused: Default::default(),
         })
     }
 
@@ -120,6 +121,9 @@ pub struct ManagedAgent {
     /// (`host_login::claude`). The process can't take a new one, so the supervisor
     /// relaunches it before a turn that would outrun it.
     login_expires_at_ms: Option<i64>,
+    /// Set once the API has refused this process's login past its one retry
+    /// (`Agent::refuse_login`).
+    login_refused: std::sync::atomic::AtomicBool,
 }
 
 pub struct PerTurnAgent {

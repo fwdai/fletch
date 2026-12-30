@@ -584,6 +584,7 @@ impl WorkspaceManager {
             last_error,
             archive,
             turn_since: None,
+            error_kind: None,
         }
     }
 }

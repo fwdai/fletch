@@ -75,5 +75,6 @@ pub fn new_agent_record(
         last_error: None,
         archive: None,
         turn_since: None,
+        error_kind: None,
     }
 }

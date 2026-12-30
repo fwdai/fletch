@@ -169,10 +169,7 @@ mod tests {
         );
         // Runtime state the old session left.
         sup.statuses.lock().insert(AGENT.into(), AgentStatus::Idle);
-        sup.message_queue.lock().enqueue(AGENT, queued("q1"));
-        sup.workspace
-            .enqueue_pending_message(AGENT, &queued("q1"))
-            .unwrap();
+        sup.change_queue(AGENT, |queue| queue.enqueue(AGENT, queued("q1")));
         sup.live_turns
             .lock()
             .entry(AGENT.into())

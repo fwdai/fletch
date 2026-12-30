@@ -384,6 +384,12 @@ pub struct AgentRecord {
     /// to say.
     #[serde(default)]
     pub turn_since: Option<i64>,
+    /// What kind of failure `last_error` is while the agent rests in `Error`
+    /// (`supervisor::turn_error::classify`): `auth` is a sign-in only the user
+    /// can make, anything else a failure of the process. Runtime state like
+    /// `status`: never stored, laid over the record by the supervisor.
+    #[serde(default)]
+    pub error_kind: Option<String>,
 }
 
 impl AgentRecord {

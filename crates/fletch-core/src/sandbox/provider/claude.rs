@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use super::{auth, Credential, GuestEntry, ProviderHome, SharedState};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::sandbox::engine::AgentLaunchCtx;
 use crate::sandbox::policy;
 
@@ -84,7 +84,7 @@ impl ProviderHome for Claude {
 /// [`Claude::credential`] with the env given.
 fn credential_from(env: Vec<(String, String)>) -> Result<Credential> {
     if env.is_empty() {
-        return Err(Error::Other(NO_AUTH_MSG.into()));
+        return Err(auth::no_credential(NO_AUTH_MSG));
     }
     Ok(Credential {
         env,
@@ -99,10 +99,9 @@ mod tests {
     /// A claude that could only fail on its first turn is refused at launch.
     #[test]
     fn a_launch_with_nothing_to_sign_in_with_is_refused() {
-        assert_eq!(
-            credential_from(Vec::new()).unwrap_err().to_string(),
-            Error::Other(NO_AUTH_MSG.into()).to_string()
-        );
+        let refused = credential_from(Vec::new()).unwrap_err();
+        assert!(refused.owes_sign_in(), "{refused}");
+        assert!(refused.to_string().ends_with(NO_AUTH_MSG), "{refused}");
         let env = vec![("ANTHROPIC_API_KEY".to_string(), "sk".to_string())];
         assert_eq!(credential_from(env.clone()).unwrap().env, env);
     }
