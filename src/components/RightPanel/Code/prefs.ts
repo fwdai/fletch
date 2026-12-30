@@ -23,10 +23,3 @@ export const saveMode = (mode: CodeMode) => localStorage.setItem(MODE_KEY, mode)
 
 export const loadBase = (): DiffBaseMode => parseBase(localStorage.getItem(BASE_KEY));
 export const saveBase = (base: DiffBaseMode) => localStorage.setItem(BASE_KEY, base);
-
-/** Make the Code panel open on every change since the fork. The panel reads
- *  these on mount, so call it before switching the right rail to Code. */
-export function presetReviewAllChanges() {
-  saveMode("changes");
-  saveBase("fork");
-}

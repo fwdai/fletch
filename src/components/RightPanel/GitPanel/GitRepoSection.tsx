@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AgentRecord, PrComments, ReviewPhase, TrackedRepo } from "@/api";
-import { presetReviewAllChanges } from "@/components/RightPanel/Code/prefs";
 import { isCommitAction } from "@/components/RightPanel/primaryActions";
 import { providerLabel } from "@/data/providers";
 import { delegationLabel } from "@/delegation";
@@ -13,6 +12,7 @@ import { ActionBar } from "./ActionBar";
 import { AutopilotHistory } from "./Autopilot";
 import { CommitComposer, CommitStatus } from "./CommitComposer";
 import { BlockedConfigCard } from "./cards";
+import { DockBar } from "./DockBar";
 import { reviewInFlight } from "./footerModel";
 import { useCommitDraft } from "./hooks/useCommitDraft";
 import { useFooterModel } from "./hooks/useFooterModel";
@@ -22,7 +22,7 @@ import { usePrOrigin } from "./hooks/usePrOrigin";
 import { useTransientFeedback } from "./hooks/useTransientFeedback";
 import type { LadderBodies, ReviewBodies } from "./Ladder";
 import { LaneBody } from "./LaneBody";
-import { buildLadder } from "./ladderModel";
+import { buildLadder, dockRow, type LadderRow } from "./ladderModel";
 import type { Lane } from "./laneModel";
 import { WorktreesNote } from "./WorktreesNote";
 
@@ -46,6 +46,17 @@ function localThreads(comments: PrComments | null): PrComments | null {
   return local.length > 0 ? { unresolved: local } : null;
 }
 
+/** What the folded panel says while git is paused over the checkout's config:
+ *  the card that explains it is in the body, one click away. */
+const PAUSED_ROW: LadderRow = {
+  key: "changes",
+  title: "Git",
+  summary: "paused in this checkout",
+  mark: "attention",
+  tone: "att",
+  current: true,
+};
+
 /** The git panel: lanes (header) · ladder (body) · action bar (footer). The
  *  lanes span the workspace (`GitPanel` builds them); the ladder and the footer
  *  describe and act on the checkout the viewed lane belongs to — `repo` and
@@ -66,12 +77,21 @@ export function GitRepoSection({
   repo,
   subdir,
   viewed,
+  open,
+  onOpen,
+  onReviewInCode,
 }: {
   agent: AgentRecord;
   repo: TrackedRepo | undefined;
   subdir?: string;
   /** The lane the ladder describes, from this checkout. */
   viewed: Lane | null;
+  /** Unfolded: the body shows. Folded, one line stands for it (`DockBar`)
+   *  above the footer, which is there either way. */
+  open: boolean;
+  onOpen: () => void;
+  /** Show every change since the fork in the code view. */
+  onReviewInCode: () => void;
 }) {
   const { gitState, prState, checks, comments, mergeState, fetchGitState, fetchPrState } =
     useGitPanelData(agent.id, repo, subdir);
@@ -313,16 +333,8 @@ export function GitRepoSection({
   const repoDir = agent.repos.length > 1 ? repo?.subdir : undefined;
 
   // The Changes row's way to the work the uncommitted list can't show: the
-  // Code panel, opened on Changes in the All scope.
-  const codeTab = useAppStore((s) => s.features.code);
-  const setRightPanelTab = useAppStore((s) => s.setRightPanelTab);
-  const reviewInCode =
-    actsOnTree && codeTab
-      ? () => {
-          presetReviewAllChanges();
-          setRightPanelTab(agent.id, "code");
-        }
-      : null;
+  // code view, on Changes in the All scope.
+  const reviewInCode = actsOnTree ? onReviewInCode : null;
 
   // The commit composer yields while the agent holds a delegation, and only
   // belongs to the lane whose tree it commits.
@@ -335,10 +347,15 @@ export function GitRepoSection({
 
   return (
     <>
-      <WorktreesNote worktrees={gitState?.worktrees} />
+      {open ? (
+        <WorktreesNote worktrees={gitState?.worktrees} />
+      ) : (
+        <DockBar row={blocked ? PAUSED_ROW : dockRow(rows)} onOpen={onOpen} />
+      )}
 
-      {/* ── scrollable body: the lane's way to landing ── */}
-      <div className={`git-body ${busy ? "busy" : ""}`}>
+      {/* ── scrollable body: the lane's way to landing. Hidden rather than
+             unmounted while folded, so the rows a user opened stay open ── */}
+      <div className={`git-body ${busy ? "busy" : ""}`} hidden={!open}>
         {blockedConfig ? (
           <BlockedConfigCard
             keys={blockedConfig}

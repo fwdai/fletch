@@ -1,13 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  loadBase,
-  loadMode,
-  parseBase,
-  parseMode,
-  presetReviewAllChanges,
-  saveBase,
-  saveMode,
-} from "./prefs";
+import { loadBase, loadMode, parseBase, parseMode, saveBase, saveMode } from "./prefs";
 
 const storage = new Map<string, string>();
 
@@ -51,13 +43,5 @@ describe("stored preferences", () => {
   it("reads a legacy stored mode as Changes", () => {
     storage.set("q2:codeMode", "live");
     expect(loadMode()).toBe("changes");
-  });
-
-  it("presets Changes in the All scope for the Git panel's cross-link", () => {
-    saveMode("explore");
-    saveBase("head");
-    presetReviewAllChanges();
-    expect(loadMode()).toBe("changes");
-    expect(loadBase()).toBe("fork");
   });
 });

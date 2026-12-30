@@ -288,6 +288,12 @@ button.rg-head {
   justify-content: center;
   border-radius: 50%;
 }
+/* folded under the code (the dock, below) the mark sits in the line, not on
+   a rail */
+.git-dock .rg-mark {
+  position: static;
+  flex-shrink: 0;
+}
 .rg-dot {
   width: 7px;
   height: 7px;
@@ -542,6 +548,54 @@ button.rg-head {
   background: var(--bg-1);
 }
 
+/* ── the dock: git folded under the code ──────────────────────────────
+   Folded, the panel is its footer under one line that stands for the ladder
+   (ladderModel.ts `dockRow`), drawn as a ladder row so it reads as the same
+   thing once unfolded. Unfolded, the same bar heads the panel as the way back. */
+.git-wrap.docked {
+  flex: none;
+}
+.git-body[hidden] {
+  display: none;
+}
+.git-dock {
+  flex-shrink: 0;
+  width: 100%;
+  gap: 7px;
+  height: 30px;
+  padding: 0 14px 0 18px;
+  border: 0;
+  border-top: 1px solid var(--bd);
+  background: var(--bg-1);
+  color: var(--fg-2);
+  text-align: left;
+  cursor: pointer;
+  transition: var(--transition-ui);
+}
+.git-dock.open {
+  border-top: 0;
+  border-bottom: 1px solid var(--bd-soft);
+}
+.git-dock:hover {
+  background: var(--hover);
+}
+.git-dock:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+.git-dock .gd-chev {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--fg-3);
+}
+.git-dock .gd-back {
+  margin-left: auto;
+  color: var(--fg-3);
+}
+.git-dock .gd-back + .gd-chev {
+  margin-left: 0;
+}
+
 /* The override field animates its height via grid-template-rows. Closed, the
    0fr track collapses it to nothing — its padding is on the inner, inside the
    track, so a closed composer adds no gap above the action bar. */
@@ -660,6 +714,13 @@ button.rg-head {
   padding: 11px 18px 14px;
   gap: 10px;
   flex-wrap: wrap;
+}
+/* folded, the footer is one surface with the dock bar above it */
+.git-wrap.docked .git-foot {
+  border-top: 0;
+}
+.git-wrap.docked .git-act {
+  padding-top: 4px;
 }
 /* transient confirmation shown in place of the status line after an action */
 .git-notice {

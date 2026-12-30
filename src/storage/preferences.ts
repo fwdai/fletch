@@ -35,8 +35,8 @@ export type SettingsSection =
 export type SettingsIntent = "new-custom-agent" | `edit-custom-agent:${string}`;
 
 export interface FeatureFlags {
-  git: boolean;
-  /** The unified Code panel: file explorer/editor + the Live diff feed. */
+  /** The Code panel: the agent's changes and the file explorer/editor, with
+   *  the git ladder and its actions docked beneath. */
   code: boolean;
   run: boolean;
   terminal: boolean;
@@ -49,7 +49,6 @@ export interface FeatureFlags {
 }
 
 export const DEFAULT_FEATURES: FeatureFlags = {
-  git: true,
   code: true,
   run: false,
   terminal: false,
@@ -64,6 +63,7 @@ export function parseFeatures(raw: string | undefined): FeatureFlags {
       // legacy flags folded into `code`
       files?: boolean;
       diff?: boolean;
+      git?: boolean;
       // removed in this version; its presence marks a pre-migration blob
       statusBar?: boolean;
       // removed features; drop any stored value on read
@@ -85,9 +85,14 @@ export function parseFeatures(raw: string | undefined): FeatureFlags {
     // Drop its stored `tokenUsage` so the new default (meter on, matching the
     // old always-visible behavior) applies; honor the value for newer blobs.
     const preMigration = saved.statusBar !== undefined;
+    // The Git tab was merged into the Code panel too: a blob that still
+    // carries its flag keeps the panel when either of the two was on.
+    const code =
+      saved.git !== undefined ? (legacyCode ?? DEFAULT_FEATURES.code) || saved.git : legacyCode;
     const {
       files: _files,
       diff: _diff,
+      git: _git,
       statusBar: _statusBar,
       autoEdit: _autoEdit,
       sidebarUsage: _sidebarUsage,
@@ -98,6 +103,7 @@ export function parseFeatures(raw: string | undefined): FeatureFlags {
     } = saved;
     void _files;
     void _diff;
+    void _git;
     void _statusBar;
     void _autoEdit;
     void _sidebarUsage;
@@ -108,7 +114,7 @@ export function parseFeatures(raw: string | undefined): FeatureFlags {
     return {
       ...DEFAULT_FEATURES,
       ...rest,
-      ...(legacyCode !== undefined ? { code: legacyCode } : {}),
+      ...(code !== undefined ? { code } : {}),
     };
   } catch {
     return DEFAULT_FEATURES;

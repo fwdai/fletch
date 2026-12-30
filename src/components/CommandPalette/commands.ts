@@ -130,7 +130,7 @@ const SHORTCUT_ROWS: ShortcutRow[] = [
     id: "panelCode",
     icon: "code",
     section: SEC.agent,
-    hint: "Files, editor and the live diff",
+    hint: "Changes, files and the editor",
     when: (ctx) => onAgent(ctx) && ctx.s.features.code,
     keywords: "files  diff  explorer",
   },
@@ -139,7 +139,7 @@ const SHORTCUT_ROWS: ShortcutRow[] = [
     icon: "branch",
     section: SEC.agent,
     hint: "Branch, changes and the pull request",
-    when: (ctx) => onAgent(ctx) && ctx.s.features.git,
+    when: (ctx) => onAgent(ctx) && ctx.s.features.code,
     keywords: "commit  push  pr  pull request  merge",
   },
   {

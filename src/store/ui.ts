@@ -12,8 +12,9 @@ import { environmentEntry } from "./environments";
 import { ADD_PROJECT_GATES, anyGateReason, gateReason } from "./gates";
 import type { SliceCreator } from "./types";
 
-/** Right-rail panel tabs. Mirrors the `Tab` ids in RightPanel; kept here so the
- *  store can remember the last-open tab per agent without importing a component. */
+/** Right-rail panel views. Mirrors the `Tab` ids in RightPanel, plus "git":
+ *  the Code tab with git unfolded. Kept here so the store can remember the
+ *  last-open view per agent without importing a component. */
 export type RightPanelTab = "code" | "git" | "run" | "term";
 
 /** A project's full-screen views, each its own surface: what gets built (the

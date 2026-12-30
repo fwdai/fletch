@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GitState, PrChecks, PrComment, PrState } from "@/api";
-import { buildLadder, type LadderInput, type LadderRow } from "./ladderModel";
+import { buildLadder, dockRow, type LadderInput, type LadderRow } from "./ladderModel";
 
 function git(over: Partial<GitState> = {}): GitState {
   return {
@@ -473,5 +473,35 @@ describe("buildLadder · the local reviewer", () => {
     });
     expect(row(rows, "review")?.summary).toBe("2 findings waiting on you · round 1");
     expect(row(rows, "checks")?.mark).toBe("done");
+  });
+});
+
+describe("dockRow · the ladder folded to one line", () => {
+  it("is null with no rows, and the first row on an untouched checkout", () => {
+    expect(dockRow([])).toBeNull();
+    expect(dockRow(ladder({}))?.key).toBe("changes");
+  });
+
+  it("is the next step's row", () => {
+    const rows = ladder({ git: git({ files: [file("modified")] }) });
+    expect(dockRow(rows)).toMatchObject({ key: "changes", summary: "1 file", current: true });
+  });
+
+  it("is a row that wants attention on a lane with no next step", () => {
+    const rows = ladder({
+      pr: pr(),
+      checks: checks({ rollup: "failing", failed: 1, passed: 2, required_failing: ["test"] }),
+      mergeState: "blocked",
+      lane: { tree: false, focused: false },
+    });
+    expect(dockRow(rows)?.key).toBe("checks");
+  });
+
+  it("is the furthest stage reached once nothing is left to do", () => {
+    const rows = ladder({
+      git: git({ ahead: 2 }),
+      pr: pr({ state: "merged" }),
+    });
+    expect(dockRow(rows)).toMatchObject({ key: "pr", mark: "done" });
   });
 });

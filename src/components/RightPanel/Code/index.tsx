@@ -8,17 +8,29 @@
 // cross-link works: a diff's "Edit" button opens the file in Explore. The scope
 // switch (All / Uncommitted) sits beside the modes because both use it — the
 // Changes list and diffs, and the editor's gutter and Diff toggle.
+//
+// Under both sits git (<GitPanel>), folded to one line and the next action.
+// Unfolded (`gitOpen`) it takes the panel in place of the code.
 import { useEffect, useState } from "react";
 import type { AgentRecord, DiffBaseMode } from "@/api";
 import { Icon } from "@/components/Icon";
 import { FilePanel } from "@/components/RightPanel/FilePanel";
+import { GitPanel } from "@/components/RightPanel/GitPanel";
 import { isAgentBusy } from "@/helpers";
 import { useAppStore } from "@/store";
 import { Changes } from "./Changes";
 import { type CodeMode, loadBase, loadMode, saveBase, saveMode } from "./prefs";
 import { useAgentGit } from "./useAgentGit";
 
-export function CodePanel({ agent }: { agent: AgentRecord }) {
+export function CodePanel({
+  agent,
+  gitOpen,
+  onGitOpen,
+}: {
+  agent: AgentRecord;
+  gitOpen: boolean;
+  onGitOpen: (open: boolean) => void;
+}) {
   const [mode, setMode] = useState<CodeMode>(loadMode);
   const [diffBase, setDiffBase] = useState<DiffBaseMode>(loadBase);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -41,33 +53,47 @@ export function CodePanel({ agent }: { agent: AgentRecord }) {
 
   return (
     <div className="code-panel">
-      <div className="code-modes">
-        <ModeSwitch agent={agent} mode={mode} onChange={changeMode} />
-        <BaseSwitch value={diffBase} onChange={changeBase} />
-      </div>
-      <div className="code-panel-body">
-        {mode === "changes" ? (
-          <Changes
-            key={agent.id}
-            agent={agent}
-            selectedPath={selectedPath}
-            onSelect={setSelectedPath}
-            diffBase={diffBase}
-            onDiffBaseChange={changeBase}
-            onOpenInEditor={(p) => {
-              setSelectedPath(p);
-              changeMode("explore");
-            }}
-          />
-        ) : (
-          <FilePanel
-            agent={agent}
-            openPath={selectedPath}
-            onOpenPath={setSelectedPath}
-            diffBase={diffBase}
-          />
-        )}
-      </div>
+      {!gitOpen && (
+        <>
+          <div className="code-modes">
+            <ModeSwitch agent={agent} mode={mode} onChange={changeMode} />
+            <BaseSwitch value={diffBase} onChange={changeBase} />
+          </div>
+          <div className="code-panel-body">
+            {mode === "changes" ? (
+              <Changes
+                key={agent.id}
+                agent={agent}
+                selectedPath={selectedPath}
+                onSelect={setSelectedPath}
+                diffBase={diffBase}
+                onDiffBaseChange={changeBase}
+                onOpenInEditor={(p) => {
+                  setSelectedPath(p);
+                  changeMode("explore");
+                }}
+              />
+            ) : (
+              <FilePanel
+                agent={agent}
+                openPath={selectedPath}
+                onOpenPath={setSelectedPath}
+                diffBase={diffBase}
+              />
+            )}
+          </div>
+        </>
+      )}
+      <GitPanel
+        agent={agent}
+        open={gitOpen}
+        onToggle={onGitOpen}
+        onReviewInCode={() => {
+          changeMode("changes");
+          changeBase("fork");
+          onGitOpen(false);
+        }}
+      />
     </div>
   );
 }

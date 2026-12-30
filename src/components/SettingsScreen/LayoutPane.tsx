@@ -2,11 +2,10 @@ import { useAppStore } from "@/store";
 import { type FeatureItem, SetGroup, SetHead, SetRow, SetToggle } from "./primitives";
 
 const SIDE_PANELS: FeatureItem[] = [
-  { key: "git", title: "Git", sub: "Branch, changed files, and commit, push, and PR actions." },
   {
     key: "code",
     title: "Code",
-    sub: "Browse and edit files, with a live feed of the agent's diffs.",
+    sub: "The agent's changes and the files, with commit, push, and PR actions underneath.",
   },
   {
     key: "run",

@@ -79,7 +79,8 @@ function withSidebar(s: AppState, fn: () => void) {
 }
 
 /** Show one right-rail tab for the open agent, opening the rail if hidden. A
- *  tab whose feature is off in Settings › Layout is not there to show. */
+ *  tab whose feature is off in Settings › Layout is not there to show. "git"
+ *  is the Code tab with git unfolded, so it goes by the Code feature. */
 function showPanel(tab: RightPanelTab, feature: keyof FeatureFlags, gate?: GateName) {
   const s = onScreen();
   const agent = surfaceAgent(s);
@@ -243,7 +244,7 @@ const ACTIONS: Record<string, Action> = {
   toggleSidebar: { whileTyping: true, run: () => onScreen().toggleLeft() },
   togglePanel: { whileTyping: true, run: () => onScreen().toggleRight() },
   panelCode: { whileTyping: true, run: () => showPanel("code", "code") },
-  panelGit: { whileTyping: true, run: () => showPanel("git", "git") },
+  panelGit: { whileTyping: true, run: () => showPanel("git", "code") },
   panelRun: { whileTyping: true, run: () => showPanel("run", "run", "runScripts") },
   panelTerminal: { whileTyping: true, run: () => showPanel("term", "terminal", "sideShell") },
   toggleTheme: {

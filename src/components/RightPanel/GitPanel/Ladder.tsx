@@ -124,7 +124,7 @@ export function Ladder({ rows, bodies }: { rows: LadderRow[]; bodies: LadderBodi
 /** The stage's mark: a check once done, a spinner while running, otherwise a
  *  dot — hollow for a stage not reached, filled in its tone for one that
  *  wants attention. */
-function Mark({ row }: { row: LadderRow }) {
+export function Mark({ row }: { row: LadderRow }) {
   return (
     <span className="rg-mark" aria-hidden>
       {row.mark === "done" ? (
