@@ -14,10 +14,7 @@ const state = (over: Record<string, unknown> = {}) =>
     activeEnvironmentId: HOST,
     selectedAgentId: "a1",
     workspace: { agents: [{ id: "a1", repos: [], status: "idle" }] },
-    offSidebarAgents: {},
     runs: {},
-    gitShortstats: { a1: { file_count: 2 } },
-    gitStates: {},
     ...over,
   }) as unknown as AppState;
 
@@ -32,11 +29,14 @@ beforeEach(() => {
 });
 
 describe("shouldStartPreview", () => {
-  it("starts the app of the workspace on screen when its turn left work to show", () => {
+  it("starts the app of the workspace in front of the user", () => {
     expect(shouldStartPreview(state(), HOST, "a1")).toBe(true);
-    // Commits of its own count as work too.
-    const committed = state({ gitShortstats: {}, gitStates: { a1: { ahead: 1 } } });
-    expect(shouldStartPreview(committed, HOST, "a1")).toBe(true);
+  });
+
+  it("does not ask what the turn changed: this client is a poll behind the checkout", () => {
+    // No git state at all for the agent, as right after a spawn.
+    const blank = state({ gitShortstats: {}, gitStates: {} });
+    expect(shouldStartPreview(blank, HOST, "a1")).toBe(true);
   });
 
   it("starts nothing for a workspace nobody is looking at", () => {
@@ -44,13 +44,19 @@ describe("shouldStartPreview", () => {
     expect(shouldStartPreview(state({ activeEnvironmentId: "studio" }), HOST, "a1")).toBe(false);
   });
 
+  it.each([
+    ["a roadmap or project settings", { projectScreen: { repoPath: "/r", view: "roadmap" } }],
+    ["the settings screen", { settingsScreenOpen: true }],
+    ["the usage report", { usageScreenOpen: true }],
+    ["History", { historyOpen: true }],
+    ["a workflow run", { selectedRunId: "run-1" }],
+  ])("starts nothing while %s covers the workspace, though it stays selected", (_what, cover) => {
+    expect(shouldStartPreview(state(cover), HOST, "a1")).toBe(false);
+  });
+
   it("starts nothing with Preview switched off", () => {
     const off = state({ features: { ...DEFAULT_FEATURES, preview: false } });
     expect(shouldStartPreview(off, HOST, "a1")).toBe(false);
-  });
-
-  it("starts nothing when the turn left nothing to show", () => {
-    expect(shouldStartPreview(state({ gitShortstats: {} }), HOST, "a1")).toBe(false);
   });
 
   it.each(["setup", "running"])("leaves an app that is %s alone", (phase) => {
@@ -69,7 +75,6 @@ describe("shouldStartPreview", () => {
     const other = state({
       selectedAgentId: "a2",
       workspace: { agents: [{ id: "a2", repos: [], status: "idle" }] },
-      gitShortstats: { a2: { file_count: 1 } },
     });
     expect(shouldStartPreview(other, HOST, "a2")).toBe(true);
     noteRunByUser(HOST, "a1", false);

@@ -27,6 +27,17 @@ impl Supervisor {
     ///
     /// No-op if a run is already in progress for this agent.
     pub fn run_start(self: Arc<Self>, ctx: Arc<EngineCtx>, agent_id: &str) -> Result<()> {
+        self.run_start_for(ctx, agent_id, RunTrigger::Asked)
+    }
+
+    /// [`run_start`](Self::run_start), saying who wants the run: see
+    /// [`RunTrigger`] for what a start nobody asked for leaves alone.
+    pub fn run_start_for(
+        self: Arc<Self>,
+        ctx: Arc<EngineCtx>,
+        agent_id: &str,
+        trigger: RunTrigger,
+    ) -> Result<()> {
         // Held until its command is spawned: no move starts under the start,
         // and one under way refuses it (`sandbox_move`).
         let _held = self.hold_checkouts(agent_id)?;
@@ -82,7 +93,7 @@ impl Supervisor {
 
         // Nothing to run (unrecognized ecosystem with no install/dev) —
         // leave the button Idle rather than spawning an empty command.
-        let Some(plan) = plan_run_phases(setup_done, &setup_cmd, &run_cmd) else {
+        let Some(plan) = plan_run_phases(trigger, setup_done, &setup_cmd, &run_cmd) else {
             return Ok(());
         };
 
@@ -497,13 +508,35 @@ struct RunPlan {
     chained_run_cmd: Option<String>,
 }
 
+/// Who wants a run started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunTrigger {
+    /// The user pressed Start, or the agent asked for the app.
+    Asked,
+    /// The app, because the agent finished a turn: the result is brought up
+    /// for the user to look at. With no command that runs the project there
+    /// is no result to bring up, so such a start does nothing — it does not
+    /// run the setup command alone, which would install dependencies nobody
+    /// asked for and leave the panel stopped with nothing to show.
+    TurnEnded,
+}
+
 /// Decide what to spawn. Returns `None` when there is nothing to run —
 /// neither a setup nor a run command — so the caller can leave the
 /// button Idle instead of spawning an empty command that would exit 0
-/// and flash the panel to Stopped with no explanation.
-fn plan_run_phases(setup_done: bool, setup_cmd: &str, run_cmd: &str) -> Option<RunPlan> {
+/// and flash the panel to Stopped with no explanation. For
+/// [`RunTrigger::TurnEnded`], also when there is no run command.
+fn plan_run_phases(
+    trigger: RunTrigger,
+    setup_done: bool,
+    setup_cmd: &str,
+    run_cmd: &str,
+) -> Option<RunPlan> {
     let needs_setup = !setup_done && !setup_cmd.trim().is_empty();
     let has_run_cmd = !run_cmd.trim().is_empty();
+    if trigger == RunTrigger::TurnEnded && !has_run_cmd {
+        return None;
+    }
     if needs_setup {
         Some(RunPlan {
             first_phase: RunPhase::Setup,
@@ -972,7 +1005,7 @@ mod tests {
 
     #[test]
     fn plan_runs_dev_directly_when_setup_done() {
-        let plan = plan_run_phases(true, "pnpm install", "pnpm dev").unwrap();
+        let plan = plan_run_phases(RunTrigger::Asked, true, "pnpm install", "pnpm dev").unwrap();
         assert_eq!(plan.first_phase, RunPhase::Running);
         assert_eq!(plan.first_cmd, "pnpm dev");
         assert_eq!(plan.chained_run_cmd, None);
@@ -980,7 +1013,7 @@ mod tests {
 
     #[test]
     fn plan_runs_setup_then_chains_dev() {
-        let plan = plan_run_phases(false, "pnpm install", "pnpm dev").unwrap();
+        let plan = plan_run_phases(RunTrigger::Asked, false, "pnpm install", "pnpm dev").unwrap();
         assert_eq!(plan.first_phase, RunPhase::Setup);
         assert_eq!(plan.first_cmd, "pnpm install");
         assert_eq!(plan.chained_run_cmd.as_deref(), Some("pnpm dev"));
@@ -991,29 +1024,57 @@ mod tests {
         // Setup needed but no dev command (e.g. a plain Python project with
         // an install but no recognized run). Setup runs alone — no empty
         // command chained after it.
-        let plan = plan_run_phases(false, "pip install -r requirements.txt", "").unwrap();
+        let plan = plan_run_phases(
+            RunTrigger::Asked,
+            false,
+            "pip install -r requirements.txt",
+            "",
+        )
+        .unwrap();
         assert_eq!(plan.first_phase, RunPhase::Setup);
         assert_eq!(plan.chained_run_cmd, None);
+    }
+
+    /// A start the app makes by itself brings a result up; with no command
+    /// that runs the project it must not run the setup alone.
+    #[test]
+    fn a_turn_ending_plans_nothing_without_a_run_command() {
+        let pip = "pip install -r requirements.txt";
+        assert!(plan_run_phases(RunTrigger::TurnEnded, false, pip, "").is_none());
+        assert!(plan_run_phases(RunTrigger::TurnEnded, false, pip, "  ").is_none());
+        assert!(plan_run_phases(RunTrigger::TurnEnded, true, "", "").is_none());
+    }
+
+    #[test]
+    fn a_turn_ending_plans_as_a_press_of_start_when_there_is_one() {
+        for (setup_done, setup) in [(false, "pnpm install"), (true, "pnpm install"), (false, "")] {
+            let asked = plan_run_phases(RunTrigger::Asked, setup_done, setup, "pnpm dev").unwrap();
+            let auto =
+                plan_run_phases(RunTrigger::TurnEnded, setup_done, setup, "pnpm dev").unwrap();
+            assert_eq!(auto.first_phase, asked.first_phase);
+            assert_eq!(auto.first_cmd, asked.first_cmd);
+            assert_eq!(auto.chained_run_cmd, asked.chained_run_cmd);
+        }
     }
 
     #[test]
     fn plan_is_none_when_nothing_to_run() {
         // Wholly unrecognized ecosystem: no setup, no run. Nothing should
         // be spawned — the button stays Idle instead of flashing Stopped.
-        assert!(plan_run_phases(true, "", "").is_none());
-        assert!(plan_run_phases(false, "", "").is_none());
-        assert!(plan_run_phases(false, "   ", "  ").is_none());
+        assert!(plan_run_phases(RunTrigger::Asked, true, "", "").is_none());
+        assert!(plan_run_phases(RunTrigger::Asked, false, "", "").is_none());
+        assert!(plan_run_phases(RunTrigger::Asked, false, "   ", "  ").is_none());
     }
 
     #[test]
     fn plan_skips_completed_setup_even_if_run_empty() {
         // Setup already done and no run command → nothing to do.
-        assert!(plan_run_phases(true, "pnpm install", "").is_none());
+        assert!(plan_run_phases(RunTrigger::Asked, true, "pnpm install", "").is_none());
     }
 
     #[test]
     fn plan_runs_only_run_cmd_when_no_setup_needed() {
-        let plan = plan_run_phases(true, "", "cargo run").unwrap();
+        let plan = plan_run_phases(RunTrigger::Asked, true, "", "cargo run").unwrap();
         assert_eq!(plan.first_phase, RunPhase::Running);
         assert_eq!(plan.first_cmd, "cargo run");
         assert_eq!(plan.chained_run_cmd, None);

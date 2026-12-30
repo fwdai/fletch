@@ -64,6 +64,13 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
   const wanted = gitOpen ? "code" : savedTab;
   const opening = previewHasRun ? tabs[0] : (tabs.find((t) => t.id !== "run") ?? tabs[0]);
   const shown = wanted && tabs.some((t) => t.id === wanted) ? wanted : (opening?.id ?? "code");
+  // The opening tab follows the app only while nobody has touched the panel:
+  // working in a tab, or clicking it, is choosing it. Otherwise the app coming
+  // up would take the panel from under an open file.
+  const chosen = savedTab !== undefined && shown === wanted;
+  const choose = () => {
+    if (!chosen) selectTab(shown);
+  };
 
   if (tabs.length === 0) {
     return (
@@ -85,8 +92,9 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
             <button
               key={t.id}
               className={`r-tab iflex-center text-sm ${shown === t.id ? "active" : ""}`}
-              // A click on the tab already shown leaves what is unfolded in it.
-              onClick={() => shown !== t.id && selectTab(t.id)}
+              // A click on the tab already shown leaves what is unfolded in it,
+              // and still counts as choosing it.
+              onClick={() => (shown !== t.id ? selectTab(t.id) : choose())}
             >
               <Icon name={t.icon} />
               {t.label}
@@ -96,7 +104,13 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
           ))}
         </div>
       </div>
-      <div className="right-body">
+      <div
+        className="right-body"
+        onPointerDownCapture={choose}
+        onClickCapture={choose}
+        onKeyDownCapture={choose}
+        onWheelCapture={choose}
+      >
         {shown === "code" && (
           <CodePanel
             agent={agent}

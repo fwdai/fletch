@@ -124,7 +124,6 @@ describe("RunPanel · an app stopped by hand stays stopped", () => {
         selectedAgentId: "a1",
         workspace: { agents: [agent] },
         runs: {},
-        gitShortstats: { a1: { file_count: 1 } },
       } as unknown as AppState,
       LOCAL_ENVIRONMENT_ID,
       "a1",

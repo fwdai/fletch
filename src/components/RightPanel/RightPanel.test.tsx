@@ -325,6 +325,44 @@ describe("RightPanel · Preview comes first", () => {
     expect(active()).toContain("Preview");
   });
 
+  it("leaves a file open in the editor where it is when the app comes up", () => {
+    render(<RightPanel agent={agent} />);
+    // Never a click on a tab: straight into the code, and a file.
+    fireEvent.click(screen.getByRole("tab", { name: "Explore" }));
+    fireEvent.click(screen.getByText("the files"));
+    expect(screen.getByText("editing a.ts")).toBeTruthy();
+
+    act(() => useAppStore.setState({ runs: { a1: running } }));
+    expect(active()).toContain("Code");
+    expect(screen.getByText("editing a.ts")).toBeTruthy();
+  });
+
+  it.each([
+    ["a press", (el: Element) => fireEvent.pointerDown(el)],
+    ["a key", (el: Element) => fireEvent.keyDown(el, { key: "j" })],
+    ["a scroll", (el: Element) => fireEvent.wheel(el)],
+  ])("counts %s in the panel as choosing the tab it is on", (_what, touch) => {
+    render(<RightPanel agent={agent} />);
+    touch(screen.getByText("the changes"));
+    expect(useAppStore.getState().rightPanelTabs.a1).toBe("code");
+    act(() => useAppStore.setState({ runs: { a1: running } }));
+    expect(active()).toContain("Code");
+  });
+
+  it("counts a click on the tab already shown as choosing it", () => {
+    render(<RightPanel agent={agent} />);
+    fireEvent.click(tab("Code"));
+    act(() => useAppStore.setState({ runs: { a1: running } }));
+    expect(active()).toContain("Code");
+  });
+
+  it("keeps git unfolded through touching the panel", () => {
+    render(<RightPanel agent={agent} />);
+    fireEvent.click(dock());
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Hide git details" }));
+    expect(useAppStore.getState().rightPanelTabs.a1).toBe("git");
+  });
+
   it("stays on the tab someone picked, whatever the app does", () => {
     render(<RightPanel agent={agent} />);
     fireEvent.click(tab("Preview"));

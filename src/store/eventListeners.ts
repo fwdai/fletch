@@ -350,11 +350,12 @@ export const registerEventListeners = async (engine: Engine, set: AppSet, get: A
               unseenResults: { ...state.unseenResults, [e.agent_id]: true },
             }));
           }
-          // The work is done: bring its result up beside it. A start that
-          // cannot be made (nothing to run, a sandbox without the panel) is
-          // not this turn's failure to report.
+          // The work is done: bring its result up beside it. Whether there
+          // is anything to run is the host's to know, and a start that cannot
+          // be made (a sandbox without the panel) is not this turn's failure
+          // to report.
           if (!turnFailed && shouldStartPreview(get(), hostId, e.agent_id)) {
-            void api.runStart(e.agent_id).catch(() => {});
+            void api.runStart(e.agent_id, true).catch(() => {});
           }
         }
       }
