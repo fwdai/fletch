@@ -10,6 +10,7 @@ import type {
   CheckoutFileContents,
   DiffBaseMode,
   DirListing,
+  ExpectedOnDisk,
   WriteOutcome,
 } from "../types/checkout";
 import type { FileStatus } from "../types/git";
@@ -44,9 +45,9 @@ export const filesApi = (invoke: Invoke, remote?: () => Transport) => ({
     invoke<CheckoutFileContents>("read_checkout_file", { agentId, path, baseMode }),
   getFileDiff: (agentId: string, path: string, baseMode?: DiffBaseMode) =>
     invoke<string>("get_file_diff", { agentId, path, baseMode }),
-  /** With `expected` — the text the caller last saw in the file — nothing is
-   *  written unless the file still reads as that, and the answer says which. */
-  writeCheckoutFile: (agentId: string, path: string, contents: string, expected?: string) =>
+  /** With `expected` — the file as the caller last saw it — nothing is written
+   *  unless it is still that, and the answer says which. */
+  writeCheckoutFile: (agentId: string, path: string, contents: string, expected?: ExpectedOnDisk) =>
     invoke<WriteOutcome>("write_checkout_file", { agentId, path, contents, expected }),
   renameCheckoutPath: (agentId: string, from: string, to: string) =>
     invoke<void>("rename_checkout_path", { agentId, from, to }),

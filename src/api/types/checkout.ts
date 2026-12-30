@@ -46,9 +46,12 @@ export interface CheckoutImage {
   data: string;
 }
 
-/** How a write of a checkout file ended. `changed`: it was guarded by the
- *  text the writer last saw, the file no longer reads as that, and nothing
- *  was written. */
+/** What a guarded write expects to find in the file's place: the state the
+ *  writer last saw. Absence is its own case, not empty text. */
+export type ExpectedOnDisk = { kind: "text"; text: string } | { kind: "missing" };
+
+/** How a write of a checkout file ended. `changed`: it was guarded by what
+ *  the writer last saw, the file is no longer that, and nothing was written. */
 export type WriteOutcome = "written" | "changed";
 
 /** A checkout file's contents plus the metadata the File-panel editor
@@ -62,6 +65,9 @@ export interface CheckoutFileContents {
   chg_mod: number[];
   binary: boolean;
   too_large: boolean;
+  /** The file is not on disk: deleted (`text` is then what it held), or
+   *  never there. Absent from a host that predates the field. */
+  missing?: boolean;
   /** The file as an image, when it is one the webview can draw: a raster
    *  image is `binary` with no `text`, an SVG carries both. Absent for any
    *  other file, and from a host too old to send it. */

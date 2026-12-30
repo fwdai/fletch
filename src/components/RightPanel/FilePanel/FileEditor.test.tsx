@@ -16,7 +16,7 @@ vi.mock("@/api", async (importOriginal) => {
 vi.mock("@/components/RightPanel/Code/DiffView", () => ({ FileDiff: () => null }));
 vi.mock("@/util/highlight", () => ({ highlightToHtml: (s: string) => s }));
 
-import type { AgentRecord, CheckoutFileContents, WriteOutcome } from "@/api";
+import type { AgentRecord, CheckoutFileContents, ExpectedOnDisk, WriteOutcome } from "@/api";
 import { useAppStore } from "@/store";
 import { LOCAL_ENVIRONMENT_ID } from "@/store/environments";
 import { gitScopeKey } from "@/store/git";
@@ -47,30 +47,46 @@ const contents = (
   ...over,
 });
 
-/** The file as the checkout holds it. The write mock is the host's guarded
- *  write over it: with `expected`, nothing is written unless it matches. */
-let disk = "";
-const guardedWrite = (_a: string, _p: string, text: string, expected?: string): WriteOutcome => {
-  if (expected !== undefined && expected !== disk) return "changed";
+/** The file as the checkout holds it, null when it is not there. The write
+ *  mock is the host's guarded write over it: with `expected`, nothing is
+ *  written unless the file is still that. */
+let disk: string | null = "";
+const guardedWrite = (
+  _a: string,
+  _p: string,
+  text: string,
+  expected?: ExpectedOnDisk,
+): WriteOutcome => {
+  const asExpected =
+    expected === undefined ||
+    (expected.kind === "missing" ? disk === null : disk === expected.text);
+  if (!asExpected) return "changed";
   disk = text;
   return "written";
 };
-/** Hold the next write open: it lands (or fails) when told to. */
+const text = (t: string): ExpectedOnDisk => ({ kind: "text", text: t });
+/** Hold the next write open: it lands (or fails) when told to — at once, if
+ *  it was told before the editor got round to starting it. */
 function slowWrite() {
-  let land = () => {};
-  let fail = () => {};
+  let told: "land" | "fail" | null = null;
+  let settle: (() => void) | null = null;
   writeCheckoutFile.mockImplementationOnce(
     (...args: Parameters<typeof guardedWrite>) =>
       new Promise<WriteOutcome>((resolve, reject) => {
-        land = () => resolve(guardedWrite(...args));
-        fail = () => reject(new Error("disk full"));
+        settle = () =>
+          told === "land" ? resolve(guardedWrite(...args)) : reject(new Error("disk full"));
+        if (told) settle();
       }),
   );
-  return { land: () => land(), fail: () => fail() };
+  const tell = (how: "land" | "fail") => () => {
+    told = how;
+    settle?.();
+  };
+  return { land: tell("land"), fail: tell("fail") };
 }
 
 const onReload = vi.fn();
-const open = (file = contents(disk)) =>
+const open = (file = contents(disk ?? "")) =>
   render(
     <FileEditor
       agent={agent}
@@ -111,19 +127,39 @@ describe("FileEditor · a save names what it expects to replace", () => {
     type("one\ntwo\nthree\n");
     await pass(600);
     expect(writes()).toEqual([
-      ["one\ntwo\n", "one\n"],
-      ["one\ntwo\nthree\n", "one\ntwo\n"],
+      ["one\ntwo\n", text("one\n")],
+      ["one\ntwo\nthree\n", text("one\ntwo\n")],
     ]);
     expect(disk).toBe("one\ntwo\nthree\n");
   });
 
-  it("expects nothing on disk for a file shown from its deleted contents", async () => {
-    disk = "";
-    open(contents("one\n", { status: "D" }));
+  it("expects no file for one shown from its deleted contents, and re-creates it", async () => {
+    disk = null;
+    open(contents("one\n", { status: "D", missing: true }));
     type("one\nagain\n");
     await pass(600);
-    expect(writes()).toEqual([["one\nagain\n", ""]]);
+    expect(writes()).toEqual([["one\nagain\n", { kind: "missing" }]]);
     expect(disk).toBe("one\nagain\n");
+  });
+
+  it("does not bring back an empty file that was deleted", async () => {
+    disk = "";
+    open();
+    disk = null;
+    type("typed\n");
+    await pass(600);
+    expect(disk).toBeNull();
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
+
+  it("does not write over a deleted file that came back, even empty", async () => {
+    disk = null;
+    open(contents("one\n", { status: "D", missing: true }));
+    disk = "";
+    type("one\nagain\n");
+    await pass(600);
+    expect(disk).toBe("");
+    expect(screen.getByRole("alert")).toBeTruthy();
   });
 
   it("guards the save it makes on closing", async () => {
@@ -131,7 +167,7 @@ describe("FileEditor · a save names what it expects to replace", () => {
     type("one\ntwo\n");
     unmount();
     await pass();
-    expect(writes()).toEqual([["one\ntwo\n", "one\n"]]);
+    expect(writes()).toEqual([["one\ntwo\n", text("one\n")]]);
   });
 });
 
@@ -168,13 +204,15 @@ describe("FileEditor · the file changed on disk", () => {
 
     type("one\nmine too\nand on\n");
     await pass(600);
-    expect(writes().at(-1)).toEqual(["one\nmine too\nand on\n", "one\nmine too\n"]);
+    expect(writes().at(-1)).toEqual(["one\nmine too\nand on\n", text("one\nmine too\n")]);
   });
 
   it("keeps what is typed while Keep mine is writing, and saves it after", async () => {
     await conflict();
     const write = slowWrite();
     fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    // The write is on its way with the buffer as it was.
+    await pass();
     type("one\nmine\nand more\n");
     write.land();
     await pass();
@@ -254,6 +292,87 @@ describe("FileEditor · the file changed on disk", () => {
     await pass();
     expect(disk).toBe("one\n");
     expect(box().value).toBe("one\n");
+  });
+});
+
+describe("FileEditor · its writes never overlap", () => {
+  it("expects what the save before it wrote: save, type, close before it lands", async () => {
+    const { unmount } = open();
+    const first = slowWrite();
+    type("one\nB\n");
+    await pass(600);
+    type("one\nB\nC\n");
+    unmount();
+    await pass();
+    // The closing save waits its turn instead of also expecting the old text.
+    expect(writeCheckoutFile).toHaveBeenCalledTimes(1);
+
+    first.land();
+    await pass();
+    expect(writes()).toEqual([
+      ["one\nB\n", text("one\n")],
+      ["one\nB\nC\n", text("one\nB\n")],
+    ]);
+    expect(disk).toBe("one\nB\nC\n");
+    expect(useAppStore.getState().lastError).toBeNull();
+  });
+
+  it("raises no conflict when Save is pressed twice over one slow write", async () => {
+    open();
+    const first = slowWrite();
+    type("one\ntwo\n");
+    const save = () => fireEvent.keyDown(box(), { key: "s", metaKey: true });
+    save();
+    save();
+    await pass();
+    first.land();
+    await pass();
+    expect(writeCheckoutFile).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(disk).toBe("one\ntwo\n");
+  });
+});
+
+describe("FileEditor · closing while Keep mine is writing", () => {
+  it("saves what was typed since, with no loss reported and no late write", async () => {
+    const { unmount } = open();
+    disk = "theirs\n";
+    type("one\nmine\n");
+    await pass(600);
+    const keep = slowWrite();
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    type("one\nmine\nand more\n");
+    unmount();
+    await pass();
+    // Counted the whole time, so the Git panel keeps waiting.
+    expect(pending()).toBeGreaterThan(0);
+    expect(useAppStore.getState().lastError).toBeNull();
+
+    keep.land();
+    await pass();
+    expect(disk).toBe("one\nmine\nand more\n");
+    expect(pending()).toBeUndefined();
+    expect(useAppStore.getState().lastError).toBeNull();
+
+    // Nothing left behind to fire later.
+    const settled = writeCheckoutFile.mock.calls.length;
+    await pass(5000);
+    expect(writeCheckoutFile).toHaveBeenCalledTimes(settled);
+  });
+
+  it("says the edits were not saved when Keep mine then fails", async () => {
+    const { unmount } = open();
+    disk = "theirs\n";
+    type("one\nmine\n");
+    await pass(600);
+    const keep = slowWrite();
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    unmount();
+    keep.fail();
+    await pass();
+    expect(disk).toBe("theirs\n");
+    expect(useAppStore.getState().lastError).toContain("a.ts were not saved");
+    expect(pending()).toBeUndefined();
   });
 });
 

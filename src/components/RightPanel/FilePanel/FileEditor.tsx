@@ -7,7 +7,7 @@
 // swaps the editor for a read-only unified diff of the agent's changes, and an
 // SVG's "Preview" toggle for the image it draws.
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import type { AgentRecord, CheckoutFileContents, DiffBaseMode } from "@/api";
+import type { AgentRecord, CheckoutFileContents, DiffBaseMode, ExpectedOnDisk } from "@/api";
 import { useEngine } from "@/api/engine";
 import { Icon } from "@/components/Icon";
 import { FileDiff } from "@/components/RightPanel/Code/DiffView";
@@ -140,27 +140,52 @@ export function FileEditor({
   const conflictRef = useRef(false);
   // The buffer was given up for what is on disk: nothing of it is saved.
   const discardedRef = useRef(false);
-  // What the editor believes the file reads as: what was loaded (nothing, for
-  // a file shown from its deleted contents), then whatever it last wrote.
-  const diskRef = useRef(file.status === "D" ? "" : originalText);
+  // The file as the editor last saw it on disk: what was loaded (absent, for a
+  // file shown from its deleted contents), then whatever it last wrote. Every
+  // guarded write names this as what it expects to replace.
+  const diskRef = useRef<ExpectedOnDisk>(
+    (file.missing ?? file.status === "D")
+      ? { kind: "missing" }
+      : { kind: "text", text: originalText },
+  );
+  // The editor is closed: nothing is scheduled any more.
+  const closedRef = useRef(false);
 
   const cancelTimer = () => {
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = null;
   };
 
-  // Every write is counted in the store until it settles, so git actions on
-  // this workspace wait for it (`GitSlice.editorSaves`). With `expected` it is
-  // guarded: the host writes only if the file still reads as that.
+  // One write at a time, in the order asked for. Each names what it expects to
+  // replace, and that is only known once the write before it has settled: two
+  // in flight together would both expect the same text, and the second would
+  // take the first for someone else's change.
+  //
+  // A queued write is counted in the store from the moment it is asked for
+  // until it settles, so git actions on this workspace wait for all of it
+  // (`GitSlice.editorSaves`), the wait in the queue included.
   const saves = gitScopeKey(hostId, agent.id);
-  const write = (text: string, expected?: string) => {
-    const save = api.writeCheckoutFile(agent.id, path, text, expected);
-    useAppStore.getState().trackEditorSave(saves, save);
-    return save;
+  const queueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const queuedRef = useRef(0);
+  const enqueue = (job: () => Promise<void>): Promise<void> => {
+    queuedRef.current += 1;
+    const run = queueRef.current.then(job).finally(() => {
+      queuedRef.current -= 1;
+    });
+    queueRef.current = run.catch(() => {});
+    useAppStore.getState().trackEditorSave(saves, run);
+    return run;
+  };
+  /** `text` over the file if it is still as last seen; false when it is not. */
+  const writeGuarded = async (text: string): Promise<boolean> => {
+    const outcome = await api.writeCheckoutFile(agent.id, path, text, diskRef.current);
+    if (outcome === "changed") return false;
+    wrote(text);
+    return true;
   };
   const wrote = (text: string) => {
     savedRef.current = text;
-    diskRef.current = text;
+    diskRef.current = { kind: "text", text };
   };
 
   const flagConflict = () => {
@@ -171,19 +196,20 @@ export function FileEditor({
   };
 
   // Write the latest buffer to disk if it differs from what's there.
-  const flush = async () => {
+  const flush = () => {
     cancelTimer();
-    const text = valueRef.current;
-    if (text === savedRef.current || conflictRef.current) return;
-    setSaveState("saving");
-    try {
-      if ((await write(text, diskRef.current)) === "changed") return flagConflict();
-      wrote(text);
-      // Only settle to "saved" if no newer keystroke landed mid-write.
-      setSaveState(valueRef.current === text ? "saved" : "saving");
-    } catch {
-      setSaveState("error");
-    }
+    return enqueue(async () => {
+      const text = valueRef.current;
+      if (text === savedRef.current || conflictRef.current) return;
+      setSaveState("saving");
+      try {
+        if (!(await writeGuarded(text))) return flagConflict();
+        // Only settle to "saved" if no newer keystroke landed mid-write.
+        setSaveState(valueRef.current === text ? "saved" : "saving");
+      } catch {
+        setSaveState("error");
+      }
+    });
   };
 
   // Debounce a save after typing stops.
@@ -203,68 +229,79 @@ export function FileEditor({
   }, [saveState]);
 
   // Flush any pending edit when the editor closes or switches files, so a save
-  // mid-debounce is never lost.
+  // mid-debounce is never lost. It takes its turn behind whatever is still
+  // being written, and decides then: by that time a "Keep mine" in flight has
+  // settled the conflict, and a save in flight has moved what to expect.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the closing save is the path's and agent's
   useEffect(() => {
+    closedRef.current = false;
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      const text = valueRef.current;
-      if (text === savedRef.current || discardedRef.current) return;
+      closedRef.current = true;
+      cancelTimer();
+      if (discardedRef.current) return;
+      if (queuedRef.current === 0 && valueRef.current === savedRef.current) return;
       // The component is unmounting, so local state is gone — surface a final
       // save that failed, or could not be made without undoing a change,
       // through the global banner instead of losing it silently. `getState()`
       // avoids a stale closure in cleanup.
       const say = useAppStore.getState().setLastError;
-      if (conflictRef.current) return say(notSaved(path));
-      const save = api.writeCheckoutFile(agent.id, path, text, diskRef.current);
-      useAppStore.getState().trackEditorSave(saves, save);
-      void save.then(
-        (outcome) => {
-          if (outcome === "changed") say(notSaved(path));
-        },
-        (e) => say(`Couldn't save ${path}: ${String(e)}`),
-      );
+      void enqueue(async () => {
+        const text = valueRef.current;
+        if (text === savedRef.current) return;
+        if (conflictRef.current) return say(notSaved(path));
+        try {
+          if (!(await writeGuarded(text))) say(notSaved(path));
+        } catch (e) {
+          say(`Couldn't save ${path}: ${String(e)}`);
+        }
+      });
     };
   }, [agent.id, path, api, saves]);
 
-  const revert = async () => {
-    // Restore the agent's version on disk and in the editor.
+  // Restore the agent's version on disk and in the editor.
+  const revert = () => {
     cancelTimer();
-    setSaveState("saving");
-    try {
-      // Not over a change this editor has not seen: that is the conflict's to
-      // settle, and the buffer stays as it is.
-      if ((await write(originalText, diskRef.current)) === "changed") return flagConflict();
-      wrote(originalText);
-      setValue(originalText);
-      setSaveState("idle");
-      requestAnimationFrame(syncScroll);
-    } catch (e) {
-      // Don't update the buffer/savedRef — disk still holds the edits, so the
-      // editor must keep showing them rather than claim a revert that failed.
-      setSaveState("error");
-      setLastError(`Couldn't revert ${name}: ${String(e)}`);
-    }
+    return enqueue(async () => {
+      setSaveState("saving");
+      try {
+        // Not over a change this editor has not seen: that is the conflict's
+        // to settle, and the buffer stays as it is.
+        if (!(await writeGuarded(originalText))) return flagConflict();
+        setValue(originalText);
+        setSaveState("idle");
+        requestAnimationFrame(syncScroll);
+      } catch (e) {
+        // Don't update the buffer/savedRef — disk still holds the edits, so the
+        // editor must keep showing them rather than claim a revert that failed.
+        setSaveState("error");
+        setLastError(`Couldn't revert ${name}: ${String(e)}`);
+      }
+    });
   };
 
   // Settle a conflict for the buffer: write it over what is on disk, the one
   // unguarded write, because the user asked for it knowing the file changed.
-  // The buffer is left alone, so what is typed meanwhile stays and is saved.
-  const keepMine = async () => {
-    const text = valueRef.current;
+  // The buffer is left alone, so what is typed meanwhile stays and is saved —
+  // by the next autosave, or by the closing save if the editor closes first.
+  const keepMine = () => {
+    cancelTimer();
     setResolving(true);
-    setSaveState("saving");
-    try {
-      await write(text);
-      wrote(text);
-      conflictRef.current = false;
-      setConflict(false);
-      if (valueRef.current === text) setSaveState("idle");
-      else scheduleSave();
-    } catch {
-      setSaveState("error");
-    } finally {
-      setResolving(false);
-    }
+    return enqueue(async () => {
+      const text = valueRef.current;
+      setSaveState("saving");
+      try {
+        await api.writeCheckoutFile(agent.id, path, text);
+        wrote(text);
+        conflictRef.current = false;
+        setConflict(false);
+        if (valueRef.current === text) setSaveState("idle");
+        else if (!closedRef.current) scheduleSave();
+      } catch {
+        setSaveState("error");
+      } finally {
+        setResolving(false);
+      }
+    });
   };
 
   // Settle a conflict for the disk: give the buffer up and load the file again.

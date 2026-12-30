@@ -7,7 +7,7 @@
 //! wrappers the desktop's file panel invokes live in
 //! `src-tauri/src/commands/files.rs` and reach in here.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
@@ -104,6 +104,10 @@ pub struct CheckoutFileContents {
     pub chg_mod: Vec<u32>,
     pub binary: bool,
     pub too_large: bool,
+    /// The file is not on disk: deleted (its `text` is then what it held), or
+    /// never there. An editor's first save of it expects exactly that
+    /// ([`Expected::Missing`]).
+    pub missing: bool,
     /// The file as an image the webview can draw, when it is one. A raster
     /// image is `binary` with no `text`; an SVG carries both.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -734,10 +738,12 @@ pub async fn read_checkout_file_impl(
         chg_mod: vec![],
         binary,
         too_large,
+        missing: false,
         image: None,
     };
 
-    let bytes = if status.as_deref() == Some("D") {
+    let deleted = status.as_deref() == Some("D");
+    let bytes = if deleted {
         // Deleted by the agent: the file is gone from disk, so show its prior
         // contents from the parent ref (the design lets you re-create it).
         let bytes = git::show_file(&checkout, &diff_ref, &path)
@@ -752,7 +758,10 @@ pub async fn read_checkout_file_impl(
         let exec = crate::exec::for_path(&checkout);
         let stat = exec.stat_async(&abs).await.ok().flatten();
         let Some(meta) = stat.filter(|m| m.is_file) else {
-            return Ok(empty(String::new(), false, false));
+            return Ok(CheckoutFileContents {
+                missing: true,
+                ..empty(String::new(), false, false)
+            });
         };
         if meta.len > MAX_FILE_BYTES {
             return Ok(empty(String::new(), false, true));
@@ -790,6 +799,7 @@ pub async fn read_checkout_file_impl(
         chg_mod,
         binary: false,
         too_large: false,
+        missing: deleted,
         image,
     })
 }
@@ -833,43 +843,61 @@ pub enum WriteOutcome {
     Changed,
 }
 
-/// Whether the file at `abs` reads as `expected`: the text an editor was
-/// shown for it — its bytes as (lossy) UTF-8, or nothing for a file that is
-/// not there. A file past the editor's size limit never does, and is not read
-/// to find out.
-async fn reads_as(exec: &crate::exec::Executor, abs: &Path, expected: &str) -> Result<bool> {
-    let Some(meta) = exec.stat_async(abs).await?.filter(|m| m.is_file) else {
-        return Ok(expected.is_empty());
-    };
-    if meta.len > MAX_FILE_BYTES {
-        return Ok(false);
+/// What a guarded write expects to find in the file's place: the state the
+/// writer last saw. Absence is its own case, not empty text: an empty file
+/// that was deleted, or a deleted one that came back empty, has changed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Expected {
+    /// A file reading as this text: its bytes as (lossy) UTF-8, which is
+    /// what the editor was shown.
+    Text { text: String },
+    /// No file there (anything else in its place, a directory, is no file).
+    Missing,
+}
+
+/// Whether the file at `abs` is as `expected`. A file past the editor's size
+/// limit never matches a text, and is not read to find out.
+async fn is_as(exec: &crate::exec::Executor, abs: &Path, expected: &Expected) -> Result<bool> {
+    let file = exec.stat_async(abs).await?.filter(|m| m.is_file);
+    match (expected, file) {
+        (Expected::Missing, file) => Ok(file.is_none()),
+        (Expected::Text { .. }, None) => Ok(false),
+        (Expected::Text { text }, Some(meta)) => {
+            if meta.len > MAX_FILE_BYTES {
+                return Ok(false);
+            }
+            let bytes = exec.read_async(abs).await?;
+            Ok(String::from_utf8_lossy(&bytes) == *text)
+        }
     }
-    let bytes = exec.read_async(abs).await?;
-    Ok(String::from_utf8_lossy(&bytes) == expected)
 }
 
 /// Overwrite a checkout file with new contents (the editor's Save / Revert).
 ///
-/// With `expected` the write is guarded: it happens only if the file still
-/// reads as that text (see [`reads_as`]), and answers [`WriteOutcome::Changed`]
-/// otherwise. The agent, and git, write these files too; an editor that saves
-/// its whole buffer would undo their change without this. The check and the
-/// write are one step here rather than a read and a write from the editor, so
-/// the window between them is this function's, not a round trip's. It is not
-/// a lock: a writer that lands between the two lines still loses.
+/// With `expected` the write is guarded: it happens only if the file is still
+/// as the writer last saw it ([`is_as`]), and answers
+/// [`WriteOutcome::Changed`] otherwise. The agent, and git, write these files
+/// too; an editor that saves its whole buffer would undo their change without
+/// this.
+///
+/// It is a check followed by a write, not a lock: a writer that lands between
+/// the two still loses. On the host that is the width of this function; for a
+/// checkout in a box each step is its own command in the guest, so it is as
+/// wide as their round trips.
 pub async fn write_checkout_file_impl(
     supervisor: &Supervisor,
     agent_id: &str,
     path: &str,
     contents: &str,
-    expected: Option<&str>,
+    expected: Option<&Expected>,
 ) -> Result<WriteOutcome> {
     let (checkout, _base, path, _held_path) =
         checkout_scope_for_path(supervisor, agent_id, path).await?;
     let abs = safe_join(&checkout, &path)?;
     let exec = crate::exec::for_path(&checkout);
     if let Some(expected) = expected {
-        if !reads_as(&exec, &abs, expected).await? {
+        if !is_as(&exec, &abs, expected).await? {
             return Ok(WriteOutcome::Changed);
         }
     }
@@ -1503,37 +1531,49 @@ mod preview_image_tests {
 
 #[cfg(test)]
 mod guarded_write_tests {
-    use super::{reads_as, MAX_FILE_BYTES};
+    use super::{is_as, Expected, MAX_FILE_BYTES};
 
-    /// Whether `name` in a fresh directory, written with `on_disk` (or left
-    /// absent), reads as `expected`.
-    async fn check(on_disk: Option<&[u8]>, expected: &str) -> bool {
+    fn text(text: &str) -> Expected {
+        Expected::Text {
+            text: text.to_string(),
+        }
+    }
+
+    /// Whether `a.ts` in a fresh directory, written with `on_disk` (or left
+    /// absent), is as `expected`.
+    async fn check(on_disk: Option<&[u8]>, expected: Expected) -> bool {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("a.ts");
         if let Some(bytes) = on_disk {
             std::fs::write(&path, bytes).unwrap();
         }
         let exec = crate::exec::for_path(tmp.path());
-        reads_as(&exec, &path, expected).await.unwrap()
+        is_as(&exec, &path, &expected).await.unwrap()
     }
 
     #[tokio::test]
-    async fn a_file_reads_as_its_own_text_and_no_other() {
-        assert!(check(Some(b"one\n"), "one\n").await);
-        assert!(!check(Some(b"one\ntwo\n"), "one\n").await);
+    async fn a_file_is_as_its_own_text_and_no_other() {
+        assert!(check(Some(b"one\n"), text("one\n")).await);
+        assert!(!check(Some(b"one\ntwo\n"), text("one\n")).await);
         assert!(
-            !check(Some(b"one"), "one\n").await,
+            !check(Some(b"one"), text("one\n")).await,
             "a trailing newline counts"
         );
     }
 
-    /// The editor shows nothing for a file that is not there, and a save into
-    /// one re-creates it; a file that went missing under real text is a change.
+    /// Absence is not empty text: an empty file that was deleted has changed,
+    /// and so has a deleted one that came back empty.
     #[tokio::test]
-    async fn a_missing_file_reads_as_nothing() {
-        assert!(check(None, "").await);
-        assert!(!check(None, "one\n").await);
-        assert!(!check(Some(b"one\n"), "").await);
+    async fn a_missing_file_is_not_an_empty_one() {
+        assert!(check(None, Expected::Missing).await);
+        assert!(check(Some(b""), text("")).await);
+        assert!(!check(None, text("")).await, "the empty file was deleted");
+        assert!(
+            !check(Some(b""), Expected::Missing).await,
+            "the deleted file came back"
+        );
+        assert!(!check(None, text("one\n")).await);
+        assert!(!check(Some(b"one\n"), Expected::Missing).await);
     }
 
     /// The editor was shown the lossy text, so that is what it expects back.
@@ -1541,24 +1581,32 @@ mod guarded_write_tests {
     async fn compares_the_text_the_editor_was_shown() {
         let invalid = [b'a', 0xff, b'b'];
         let shown = String::from_utf8_lossy(&invalid).into_owned();
-        assert!(check(Some(&invalid), &shown).await);
-        assert!(!check(Some(&invalid), "ab").await);
+        assert!(check(Some(&invalid), text(&shown)).await);
+        assert!(!check(Some(&invalid), text("ab")).await);
     }
 
     #[tokio::test]
     async fn a_file_past_the_editors_limit_never_matches() {
         let big = vec![b'x'; MAX_FILE_BYTES as usize + 1];
-        let text = String::from_utf8(big.clone()).unwrap();
-        assert!(!check(Some(&big), &text).await);
+        let same = String::from_utf8(big.clone()).unwrap();
+        assert!(!check(Some(&big), text(&same)).await);
     }
 
     #[tokio::test]
-    async fn a_directory_in_the_files_place_reads_as_nothing() {
+    async fn a_directory_in_the_files_place_is_no_file() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("a.ts");
         std::fs::create_dir(&path).unwrap();
         let exec = crate::exec::for_path(tmp.path());
-        assert!(reads_as(&exec, &path, "").await.unwrap());
-        assert!(!reads_as(&exec, &path, "one\n").await.unwrap());
+        assert!(is_as(&exec, &path, &Expected::Missing).await.unwrap());
+        assert!(!is_as(&exec, &path, &text("")).await.unwrap());
+    }
+
+    #[test]
+    fn expected_reads_from_the_wire_shape() {
+        let t: Expected = serde_json::from_str(r#"{"kind":"text","text":"one"}"#).unwrap();
+        assert_eq!(t, text("one"));
+        let m: Expected = serde_json::from_str(r#"{"kind":"missing"}"#).unwrap();
+        assert_eq!(m, Expected::Missing);
     }
 }
