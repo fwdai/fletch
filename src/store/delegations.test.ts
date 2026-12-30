@@ -218,6 +218,7 @@ describe("dropAgentEntries", () => {
     const patch = dropAgentEntries(
       {
         managedLogs: {},
+        editorDrafts: {},
         transcriptLoading: {},
         transcriptLoaded: {},
         sending: {},
@@ -246,6 +247,7 @@ describe("dropAgentEntries", () => {
         // biome-ignore lint/suspicious/noExplicitAny: partial state fixture
       } as any,
       "a1",
+      "local",
     );
 
     expect(Object.keys(patch.delegations ?? {})).toEqual(["a2"]);

@@ -64,6 +64,7 @@ const makeStore = () => {
     workspace: { agents: [agent], projects: [] },
     drafts: [{ id: "d1", repoPath: "/repos/app", name: "chimborazo", provider: "claude" }],
     composerDrafts: {},
+    editorDrafts: {},
     customAgents: [],
     modelsByAgent: {},
     skills: [],

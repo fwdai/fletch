@@ -64,7 +64,7 @@ export const refreshWorkspace = async (
   // And it is the one place every archive and discard shows up, whoever made
   // it, so the per-agent state of an agent it says has ended goes here.
   set((state) => {
-    const ended = dropAgentsEntries(state, endedAgentIds(state.workspace, applied));
+    const ended = dropAgentsEntries(state, endedAgentIds(state.workspace, applied), hostId);
     return {
       ...ended,
       workspace: applied,

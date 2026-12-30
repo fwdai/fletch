@@ -16,6 +16,7 @@
 //! [`Executor::write_beneath`] and friends, which on this host never follow a
 //! link the agent planted, since the host writes with the user's full rights.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::io;
@@ -23,12 +24,21 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 
 /// What the async methods of [`RemoteExecutor`] return. Boxed by hand: the
 /// trait is used as `Arc<dyn RemoteExecutor>`, which an `async fn` in it
 /// would rule out.
 pub type ExecFuture<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
+
+/// What a guarded write ([`Executor::write_if_async`]) expects to find in the
+/// file's place: exactly these bytes, or no file at all. Absence is its own
+/// case, not empty bytes — an empty file that was deleted has changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expect<'a> {
+    Bytes(&'a [u8]),
+    Missing,
+}
 
 /// A sandbox that owns a tree the host cannot reach directly. Implemented by
 /// the box engine over its SSH channel; a trait here so `fletch-core` never
@@ -91,6 +101,35 @@ pub trait RemoteExecutor: Send + Sync + fmt::Debug {
     /// [`stat`](Self::stat) for an async caller.
     fn stat_async<'a>(&'a self, path: &'a Path) -> ExecFuture<'a, Option<Stat>> {
         Box::pin(async move { self.stat(path) })
+    }
+
+    /// Write `bytes` to `path` only if what is there is `expected`; whether it
+    /// wrote. See [`Executor::write_if_async`].
+    ///
+    /// The default is the calls above one after another, so the file can
+    /// change between its check and its write. A sandbox that can run both as
+    /// one step inside itself overrides it.
+    fn write_if_async<'a>(
+        &'a self,
+        path: &'a Path,
+        bytes: &'a [u8],
+        mode: u32,
+        expected: Expect<'a>,
+    ) -> ExecFuture<'a, bool> {
+        Box::pin(async move {
+            let file = self.stat_async(path).await?.filter(|s| s.is_file);
+            let same = match (expected, file) {
+                (Expect::Missing, file) => file.is_none(),
+                (Expect::Bytes(_), None) => false,
+                (Expect::Bytes(want), Some(stat)) => {
+                    stat.len == want.len() as u64 && self.read_async(path).await? == want
+                }
+            };
+            if same {
+                self.write_async(path, bytes, mode).await?;
+            }
+            Ok(same)
+        })
     }
 
     /// [`list`](Self::list) for an async caller.
@@ -343,6 +382,36 @@ impl Executor {
         }
     }
 
+    /// Write `bytes` to `path`, creating its parent directories, only if what
+    /// is there is still `expected`; whether it wrote. The check and the
+    /// write happen where the file lives — in this process for a local path,
+    /// as one command inside the sandbox for a remote one — so no round trip
+    /// separates them, and guarded writes to one path take turns, so two of
+    /// them never both pass the check.
+    ///
+    /// The comparison is of bytes. It is still a check followed by a write,
+    /// not a lock: another process writing the file between the two, a window
+    /// of two system calls, is overwritten.
+    pub async fn write_if_async(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        expected: Expect<'_>,
+    ) -> io::Result<bool> {
+        let _turn = GuardedTurn::take(path).await;
+        match self {
+            Self::Local => {
+                let (path, bytes) = (path.to_path_buf(), bytes.to_vec());
+                let expected = match expected {
+                    Expect::Bytes(want) => Some(want.to_vec()),
+                    Expect::Missing => None,
+                };
+                off_runtime(move || local_write_if(&path, &bytes, expected.as_deref())).await
+            }
+            Self::Remote(remote) => remote.write_if_async(path, bytes, 0o644, expected).await,
+        }
+    }
+
     /// [`stat`](Self::stat) for an async caller.
     pub async fn stat_async(&self, path: &Path) -> io::Result<Option<Stat>> {
         match self {
@@ -473,6 +542,73 @@ impl Executor {
 
 /// `op` on the runtime's blocking pool: the local half of [`Executor`]'s async
 /// methods. A task that cannot be joined (it panicked) is an error.
+/// [`Executor::write_if_async`] on this host: `expected` is the bytes, `None`
+/// for no file.
+fn local_write_if(path: &Path, bytes: &[u8], expected: Option<&[u8]>) -> io::Result<bool> {
+    let file_len = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => Some(meta.len()),
+        Ok(_) => None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let same = match (expected, file_len) {
+        (None, len) => len.is_none(),
+        (Some(_), None) => false,
+        // The length first: a file that outgrew the editor is not read to
+        // learn it differs.
+        (Some(want), Some(len)) => len == want.len() as u64 && std::fs::read(path)? == want,
+    };
+    if same {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, bytes)?;
+    }
+    Ok(same)
+}
+
+/// Whose turn it is to make a guarded write to each path. Entries live only
+/// while a write holds or waits for one.
+static GUARDED_TURNS: Mutex<Option<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+    Mutex::new(None);
+
+/// One guarded write's turn at its path; the next write to that path waits
+/// until this is dropped.
+struct GuardedTurn {
+    path: PathBuf,
+    _held: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl GuardedTurn {
+    async fn take(path: &Path) -> Self {
+        let turn = GUARDED_TURNS
+            .lock()
+            .get_or_insert_with(HashMap::new)
+            .entry(path.to_path_buf())
+            .or_default()
+            .clone();
+        Self {
+            path: path.to_path_buf(),
+            _held: turn.lock_owned().await,
+        }
+    }
+}
+
+impl Drop for GuardedTurn {
+    fn drop(&mut self) {
+        let mut turns = GUARDED_TURNS.lock();
+        let Some(map) = turns.as_mut() else { return };
+        // The map's own reference and the one this turn still holds: nobody
+        // else is waiting, and a later write makes its own entry.
+        if map
+            .get(&self.path)
+            .is_some_and(|t| Arc::strong_count(t) <= 2)
+        {
+            map.remove(&self.path);
+        }
+    }
+}
+
 async fn off_runtime<T: Send + 'static>(
     op: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
@@ -690,5 +826,197 @@ mod tests {
              exec::tests::CWD_ALLOWED:\n{}",
             offenders.join("\n")
         );
+    }
+}
+
+#[cfg(test)]
+mod write_if_tests {
+    use super::*;
+
+    /// A guarded write of `new` to `a.ts`, written with `on_disk` (or left
+    /// absent) beforehand: whether it wrote, and what the file holds after.
+    async fn attempt(
+        on_disk: Option<&[u8]>,
+        expected: Expect<'_>,
+        new: &[u8],
+    ) -> (bool, Option<Vec<u8>>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.ts");
+        if let Some(bytes) = on_disk {
+            std::fs::write(&path, bytes).unwrap();
+        }
+        let wrote = Executor::Local
+            .write_if_async(&path, new, expected)
+            .await
+            .unwrap();
+        (wrote, std::fs::read(&path).ok())
+    }
+
+    #[tokio::test]
+    async fn writes_over_exactly_the_bytes_it_expects_and_no_others() {
+        let (wrote, after) = attempt(Some(b"one\n"), Expect::Bytes(b"one\n"), b"two\n").await;
+        assert!(wrote);
+        assert_eq!(after.as_deref(), Some(&b"two\n"[..]));
+
+        let (wrote, after) = attempt(Some(b"theirs\n"), Expect::Bytes(b"one\n"), b"two\n").await;
+        assert!(!wrote);
+        assert_eq!(after.as_deref(), Some(&b"theirs\n"[..]), "left as it was");
+
+        let (wrote, _) = attempt(Some(b"one"), Expect::Bytes(b"one\n"), b"two\n").await;
+        assert!(!wrote, "a trailing newline counts");
+    }
+
+    /// Absence is not empty bytes: an empty file that was deleted has
+    /// changed, and so has a deleted one that came back empty.
+    #[tokio::test]
+    async fn a_missing_file_is_not_an_empty_one() {
+        assert_eq!(
+            attempt(None, Expect::Missing, b"new").await,
+            (true, Some(b"new".to_vec()))
+        );
+        assert_eq!(
+            attempt(Some(b""), Expect::Bytes(b""), b"new").await,
+            (true, Some(b"new".to_vec()))
+        );
+        assert_eq!(
+            attempt(None, Expect::Bytes(b""), b"new").await,
+            (false, None)
+        );
+        assert_eq!(
+            attempt(Some(b""), Expect::Missing, b"new").await,
+            (false, Some(Vec::new()))
+        );
+        assert!(!attempt(None, Expect::Bytes(b"one\n"), b"new").await.0);
+        assert!(!attempt(Some(b"one\n"), Expect::Missing, b"new").await.0);
+    }
+
+    /// The editor is shown a lossy reading of such a file; its bytes are not
+    /// that text, and writing the text back would rewrite them.
+    #[tokio::test]
+    async fn bytes_that_are_not_the_expected_text_never_match() {
+        let invalid = [b'a', 0xff, b'b'];
+        let shown = String::from_utf8_lossy(&invalid).into_owned();
+        assert!(
+            !attempt(Some(&invalid), Expect::Bytes(shown.as_bytes()), b"new")
+                .await
+                .0
+        );
+        assert!(
+            attempt(Some(&invalid), Expect::Bytes(&invalid), b"new")
+                .await
+                .0
+        );
+    }
+
+    #[tokio::test]
+    async fn creates_the_parent_of_a_file_it_expects_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("new").join("dir").join("a.ts");
+        let wrote = Executor::Local
+            .write_if_async(&path, b"one\n", Expect::Missing)
+            .await
+            .unwrap();
+        assert!(wrote);
+        assert_eq!(std::fs::read(&path).unwrap(), b"one\n");
+    }
+
+    #[tokio::test]
+    async fn a_directory_in_the_files_place_is_no_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.ts");
+        std::fs::create_dir(&path).unwrap();
+        let exec = Executor::Local;
+        assert!(!exec
+            .write_if_async(&path, b"x", Expect::Bytes(b""))
+            .await
+            .unwrap());
+        // Expected missing, it goes on to the write, which a directory refuses.
+        assert!(exec
+            .write_if_async(&path, b"x", Expect::Missing)
+            .await
+            .is_err());
+    }
+
+    /// Guarded writes to one path take turns, so of many that all expect the
+    /// same bytes exactly one finds them: the rest see what the winner wrote.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn of_many_writers_expecting_the_same_bytes_one_wins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.ts");
+        std::fs::write(&path, b"start").unwrap();
+        let writers = (0..16u8).map(|i| {
+            let path = path.clone();
+            tokio::spawn(async move {
+                Executor::Local
+                    .write_if_async(&path, &[b'w', i], Expect::Bytes(b"start"))
+                    .await
+                    .unwrap()
+            })
+        });
+        let mut wins = 0;
+        for w in writers.collect::<Vec<_>>() {
+            wins += usize::from(w.await.unwrap());
+        }
+        assert_eq!(wins, 1);
+        let left_behind = GUARDED_TURNS
+            .lock()
+            .as_ref()
+            .is_some_and(|m| m.contains_key(&path));
+        assert!(!left_behind, "a finished turn leaves no entry");
+    }
+
+    /// A sandbox with no step of its own for it still refuses a changed file,
+    /// through the calls it has.
+    #[tokio::test]
+    async fn a_remote_without_its_own_guarded_write_composes_one() {
+        #[derive(Debug)]
+        struct Disk(Mutex<Option<Vec<u8>>>);
+        impl RemoteExecutor for Disk {
+            fn command(&self, p: &str, _: &Path, _: &[(String, String)]) -> std::process::Command {
+                std::process::Command::new(p)
+            }
+            fn read(&self, _: &Path) -> io::Result<Vec<u8>> {
+                self.0.lock().clone().ok_or(io::ErrorKind::NotFound.into())
+            }
+            fn write(&self, _: &Path, bytes: &[u8], _: u32) -> io::Result<()> {
+                *self.0.lock() = Some(bytes.to_vec());
+                Ok(())
+            }
+            fn stat(&self, _: &Path) -> io::Result<Option<Stat>> {
+                Ok(self.0.lock().as_ref().map(|b| Stat {
+                    is_dir: false,
+                    is_file: true,
+                    len: b.len() as u64,
+                }))
+            }
+            fn list(&self, _: &Path) -> io::Result<Vec<DirEntry>> {
+                Ok(Vec::new())
+            }
+            fn create_dir_all(&self, _: &Path) -> io::Result<()> {
+                Ok(())
+            }
+            fn remove(&self, _: &Path) -> io::Result<()> {
+                Ok(())
+            }
+            fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let disk = Arc::new(Disk(Mutex::new(Some(b"one".to_vec()))));
+        let exec = Executor::Remote(disk.clone());
+        let path = Path::new("/remote/a.ts");
+        assert!(!exec
+            .write_if_async(path, b"x", Expect::Bytes(b"two"))
+            .await
+            .unwrap());
+        assert!(!exec
+            .write_if_async(path, b"x", Expect::Missing)
+            .await
+            .unwrap());
+        assert!(exec
+            .write_if_async(path, b"two", Expect::Bytes(b"one"))
+            .await
+            .unwrap());
+        assert_eq!(disk.0.lock().as_deref(), Some(&b"two"[..]));
     }
 }

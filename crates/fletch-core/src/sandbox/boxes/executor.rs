@@ -33,9 +33,10 @@ use std::sync::Arc;
 
 use fletch_box::channel::shell_quote;
 use fletch_box::Channel;
+use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::exec::{DirEntry, ExecFuture, RemoteExecutor, Stat};
+use crate::exec::{DirEntry, ExecFuture, Expect, RemoteExecutor, Stat};
 
 use super::registry::BoxRegistry;
 
@@ -306,6 +307,67 @@ fn put_script(mode: u32) -> String {
     format!("umask 077 && mkdir -p \"$(dirname \"$1\")\" && cat > \"$1\" && chmod {mode:o} \"$1\"")
 }
 
+/// A guarded [`put_async`]: the write happens only if the file is as
+/// `expected`, checked by the same guest command that writes it, and the
+/// answer is whether it did.
+async fn put_if_async(
+    channel: &Channel,
+    bytes: &[u8],
+    guest_path: &Path,
+    mode: u32,
+    expected: Expect<'_>,
+) -> io::Result<bool> {
+    let script = put_if_script(mode);
+    let want = expected_token(expected);
+    let named =
+        |e: io::Error| io::Error::new(e.kind(), format!("put {}: {e}", guest_path.display()));
+    let out = output_async(
+        channel,
+        &[
+            "sh",
+            "-c",
+            &script,
+            "sh",
+            &guest_path.to_string_lossy(),
+            &want,
+        ],
+        Some(bytes),
+    )
+    .await
+    .map_err(named)?;
+    match String::from_utf8_lossy(&out).trim() {
+        "written" => Ok(true),
+        "changed" => Ok(false),
+        other => Err(named(io::Error::other(format!(
+            "unexpected answer {other:?}"
+        )))),
+    }
+}
+
+/// How [`put_if_script`] is told what to expect: the SHA-256 of the bytes, or
+/// `missing` for no file.
+fn expected_token(expected: Expect<'_>) -> String {
+    match expected {
+        Expect::Bytes(bytes) => format!("{:x}", Sha256::digest(bytes)),
+        Expect::Missing => "missing".to_string(),
+    }
+}
+
+/// The remote script of [`put_if_async`]: `$1` is the guest path, `$2` what
+/// to expect there ([`expected_token`]). It prints `written` or `changed`.
+/// The hash of what is there and the write are consecutive steps of one
+/// shell, so no round trip to the host separates them. When the file is not
+/// as expected the new bytes are read off stdin and dropped.
+fn put_if_script(mode: u32) -> String {
+    format!(
+        "if [ -f \"$1\" ]; then have=$(sha256sum < \"$1\") || exit 1; have=${{have%% *}}; \
+         else have=missing; fi; \
+         if [ \"$have\" != \"$2\" ]; then cat > /dev/null; echo changed; exit 0; fi; \
+         umask 077 && mkdir -p \"$(dirname \"$1\")\" && cat > \"$1\" && chmod {mode:o} \"$1\" \
+         && echo written"
+    )
+}
+
 /// [`Scope::get`] in the guest's own view, for an async caller.
 async fn get_async(channel: &Channel, guest_path: &Path) -> io::Result<Vec<u8>> {
     output_async(channel, &["cat", "--", &guest_path.to_string_lossy()], None).await
@@ -510,6 +572,20 @@ impl RemoteExecutor for BoxExecutor {
         Box::pin(async move {
             let channel = self.channel().await?;
             put_async(&channel, contents, path, mode).await
+        })
+    }
+
+    /// One guest command that checks and writes ([`put_if_script`]).
+    fn write_if_async<'a>(
+        &'a self,
+        path: &'a Path,
+        contents: &'a [u8],
+        mode: u32,
+        expected: Expect<'a>,
+    ) -> ExecFuture<'a, bool> {
+        Box::pin(async move {
+            let channel = self.channel().await?;
+            put_if_async(&channel, contents, path, mode, expected).await
         })
     }
 
@@ -793,6 +869,87 @@ mod tests {
         let other = interpret(ran(2, "", "denied"), &["mv"]).unwrap_err();
         assert_eq!(other.kind(), io::ErrorKind::Other);
         assert!(other.to_string().starts_with("mv in the box"), "{other}");
+    }
+
+    /// Run [`put_if_script`] the way the guest would, against `path` here.
+    /// `None` on a machine with no `sha256sum` to run it with.
+    fn put_if(path: &Path, bytes: &[u8], expected: Expect<'_>) -> Option<String> {
+        use std::io::Write;
+        if Command::new("sha256sum").arg("--version").output().is_err() {
+            eprintln!("skipped: no sha256sum on this machine");
+            return None;
+        }
+        let mut child = Command::new("sh")
+            .args(["-c", &put_if_script(0o644), "sh"])
+            .arg(path)
+            .arg(expected_token(expected))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        Some(String::from_utf8(out.stdout).unwrap().trim().to_string())
+    }
+
+    #[test]
+    fn put_if_writes_only_over_the_bytes_it_was_told_to_expect() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("dir").join("a.ts");
+        let read = || std::fs::read(&path).ok();
+
+        // A file that is not there, and its parent with it.
+        let Some(first) = put_if(&path, b"one\n", Expect::Missing) else {
+            return;
+        };
+        assert_eq!(first, "written");
+        assert_eq!(read().as_deref(), Some(&b"one\n"[..]));
+
+        // Over what was expected; then not over what was not.
+        assert_eq!(
+            put_if(&path, b"two\n", Expect::Bytes(b"one\n")).unwrap(),
+            "written"
+        );
+        assert_eq!(
+            put_if(&path, b"three\n", Expect::Bytes(b"one\n")).unwrap(),
+            "changed"
+        );
+        assert_eq!(read().as_deref(), Some(&b"two\n"[..]));
+
+        // Absence is not emptiness, either way round.
+        assert_eq!(put_if(&path, b"x", Expect::Missing).unwrap(), "changed");
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(put_if(&path, b"x", Expect::Missing).unwrap(), "changed");
+        assert_eq!(put_if(&path, b"x", Expect::Bytes(b"")).unwrap(), "written");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(put_if(&path, b"y", Expect::Bytes(b"")).unwrap(), "changed");
+        assert_eq!(read(), None);
+    }
+
+    #[test]
+    fn put_if_compares_bytes_exactly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.bin");
+        let bytes = [b'a', 0xff, 0x00, b'\n'];
+        std::fs::write(&path, bytes).unwrap();
+        let Some(same) = put_if(&path, b"new", Expect::Bytes(&bytes)) else {
+            return;
+        };
+        assert_eq!(same, "written");
+        assert_eq!(
+            put_if(&path, b"z", Expect::Bytes(b"new\n")).unwrap(),
+            "changed"
+        );
+    }
+
+    #[test]
+    fn expects_a_hash_of_the_bytes_or_the_word_missing() {
+        assert_eq!(expected_token(Expect::Missing), "missing");
+        assert_eq!(
+            expected_token(Expect::Bytes(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
 
     #[test]

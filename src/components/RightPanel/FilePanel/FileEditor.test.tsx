@@ -24,6 +24,7 @@ vi.mock("@/util/highlight", () => ({ highlightToHtml: (s: string) => s }));
 
 import type { AgentRecord, CheckoutFileContents, ExpectedOnDisk, WriteOutcome } from "@/api";
 import { useAppStore } from "@/store";
+import { editorDraftKey } from "@/store/editorDrafts";
 import { LOCAL_ENVIRONMENT_ID } from "@/store/environments";
 import { gitScopeKey } from "@/store/git";
 import { act, fireEvent, render, screen } from "@/test/render";
@@ -402,27 +403,95 @@ describe("FileEditor · closing while Keep mine is writing", () => {
   });
 });
 
-describe("FileEditor · closing on edits it could not save", () => {
-  it("writes nothing over a change found by the closing save, and says so", async () => {
-    const { unmount } = open();
-    disk = "theirs\n";
-    type("one\nmine\n");
-    unmount();
-    await pass();
-    expect(disk).toBe("theirs\n");
-    expect(useAppStore.getState().lastError).toContain("a.ts were not saved");
-  });
-
-  it("says so when closed with a conflict still standing", async () => {
+describe("FileEditor · edits it could not save are kept for the next opening", () => {
+  const draft = () =>
+    useAppStore.getState().editorDrafts[editorDraftKey(LOCAL_ENVIRONMENT_ID, "a1", "a.ts")];
+  /** Close on a conflict that is already showing. */
+  async function closeOnConflict() {
     const { unmount } = open();
     disk = "theirs\n";
     type("one\nmine\n");
     await pass(600);
     unmount();
     await pass();
+  }
+
+  it("keeps them when closed on a standing conflict, and writes nothing", async () => {
+    await closeOnConflict();
     expect(writeCheckoutFile).toHaveBeenCalledTimes(1);
     expect(disk).toBe("theirs\n");
+    expect(draft()).toBe("one\nmine\n");
     expect(useAppStore.getState().lastError).toContain("a.ts were not saved");
+    expect(useAppStore.getState().lastError).toContain("They are kept until you quit");
+  });
+
+  it("keeps them when the change is only found by the closing save", async () => {
+    const { unmount } = open();
+    disk = "theirs\n";
+    type("one\nmine\n");
+    unmount();
+    await pass();
+    expect(disk).toBe("theirs\n");
+    expect(draft()).toBe("one\nmine\n");
+    expect(useAppStore.getState().lastError).toContain("They are kept");
+  });
+
+  it("shows them, with the choice, to the editor that opens the file next", async () => {
+    await closeOnConflict();
+    open();
+    expect(box().value).toBe("one\nmine\n");
+    expect(screen.getByRole("alert").textContent).toContain("changed on disk");
+    // Still not saved until a side is picked.
+    type("one\nmine again\n");
+    await pass(600);
+    expect(disk).toBe("theirs\n");
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    await pass();
+    expect(disk).toBe("one\nmine again\n");
+    expect(draft()).toBeUndefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("drops them on Reload, and the file opens as it is on disk", async () => {
+    await closeOnConflict();
+    const second = open();
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(draft()).toBeUndefined();
+    second.unmount();
+    await pass();
+    expect(draft()).toBeUndefined();
+
+    open();
+    expect(box().value).toBe("theirs\n");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps them through any number of closings, saying so once", async () => {
+    await closeOnConflict();
+    useAppStore.setState({ lastError: null });
+    const again = open();
+    again.unmount();
+    await pass();
+    expect(draft()).toBe("one\nmine\n");
+    expect(useAppStore.getState().lastError).toBeNull();
+  });
+
+  it("has nothing to settle when the file now holds the same text", async () => {
+    await closeOnConflict();
+    disk = "one\nmine\n";
+    open();
+    await pass();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(draft()).toBeUndefined();
+  });
+
+  it("belongs to its own file, workspace and host", async () => {
+    await closeOnConflict();
+    const drafts = Object.keys(useAppStore.getState().editorDrafts);
+    expect(drafts).toEqual([editorDraftKey(LOCAL_ENVIRONMENT_ID, "a1", "a.ts")]);
+    expect(drafts).not.toContain(editorDraftKey("studio", "a1", "a.ts"));
+    expect(drafts).not.toContain(editorDraftKey(LOCAL_ENVIRONMENT_ID, "a2", "a.ts"));
   });
 });
 
@@ -598,5 +667,46 @@ describe("FileViewer · reading a file the editor is still saving", () => {
     await pass();
     expect(readCheckoutFile).toHaveBeenCalledTimes(1);
     expect(box().value).toBe("one\n");
+  });
+});
+
+describe("FileViewer · kept edits stay reachable", () => {
+  const view = () =>
+    render(<FileViewer agent={agent} path="a.ts" diffBase="head" onBack={() => {}} />);
+  const key = editorDraftKey(LOCAL_ENVIRONMENT_ID, "a1", "a.ts");
+
+  it("opens the editor on them though the file has become one it would not open", async () => {
+    useAppStore.getState().keepEditorDraft(key, "one\nmine\n");
+    readCheckoutFile.mockImplementation(async () => contents("", { binary: true }));
+    view();
+    await pass();
+    expect(box().value).toBe("one\nmine\n");
+    expect(screen.getByRole("alert")).toBeTruthy();
+
+    // Settling it for the edits leaves the editor where it is.
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    await pass();
+    expect(disk).toBe("one\nmine\n");
+    expect(box().value).toBe("one\nmine\n");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the file as it is once they are given up", async () => {
+    useAppStore.getState().keepEditorDraft(key, "one\nmine\n");
+    readCheckoutFile.mockImplementation(async () => contents("", { binary: true }));
+    view();
+    await pass();
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await pass();
+    expect(document.querySelector("textarea")).toBeNull();
+    expect(screen.getByText("This is a binary file.")).toBeTruthy();
+    expect(useAppStore.getState().editorDrafts[key]).toBeUndefined();
+  });
+
+  it("shows a file with no kept edits the usual way", async () => {
+    readCheckoutFile.mockImplementation(async () => contents("", { binary: true }));
+    view();
+    await pass();
+    expect(screen.getByText("This is a binary file.")).toBeTruthy();
   });
 });

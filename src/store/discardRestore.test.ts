@@ -51,6 +51,8 @@ const EMPTY_MAPS = {
   offSidebarAgents: {},
   backgroundTasks: {},
   codeUndo: {},
+  folderChangeWaiting: {},
+  editorDrafts: {},
 };
 
 // biome-ignore lint/suspicious/noExplicitAny: test fixtures use minimal shapes

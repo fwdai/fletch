@@ -3,7 +3,10 @@
 // unreadable files, a loading state, or the editable FileEditor.
 import { useState } from "react";
 import type { AgentRecord, DiffBaseMode } from "@/api";
+import { useEngine } from "@/api/engine";
 import { ImagePreview } from "@/components/RightPanel/ImagePreview";
+import { useAppStore } from "@/store";
+import { editorDraftKey } from "@/store/editorDrafts";
 import { basename, parentDir } from "@/util/format";
 import { FileEditor } from "./FileEditor";
 import { useCheckoutFile } from "./useCheckoutFile";
@@ -38,6 +41,43 @@ function FileLoad({
   const name = basename(path);
   const dir = parentDir(path);
   const { contents, error } = useCheckoutFile(agent.id, path, diffBase);
+
+  // Edits kept from an earlier editor (`GitSlice.editorDrafts`) must stay
+  // reachable whatever the file has become since: unreadable, binary or too
+  // large, it would otherwise get no editor, and the choice between the two
+  // versions could never be made. Once this load has gone to the editor for
+  // that reason it stays there, so settling the choice does not swap the
+  // editor out from under the user.
+  const { hostId } = useEngine();
+  // Kept edits that are empty hold nothing to recover; the file is shown as
+  // what it has become.
+  const hasDraft = useAppStore((s) => !!s.editorDrafts[editorDraftKey(hostId, agent.id, path)]);
+  const uneditable = error || (contents != null && (contents.binary || contents.too_large));
+  const [onDraft, setOnDraft] = useState(false);
+  if (hasDraft && uneditable && !onDraft) setOnDraft(true);
+  if (onDraft) {
+    return (
+      <FileEditor
+        key={`${agent.id}\n${path}`}
+        agent={agent}
+        path={path}
+        name={name}
+        dir={dir}
+        file={{
+          text: "",
+          lang: "",
+          status: contents?.status ?? null,
+          chg_add: [],
+          chg_mod: [],
+          binary: false,
+          too_large: false,
+        }}
+        diffBase={diffBase}
+        onBack={onBack}
+        onReload={onReload}
+      />
+    );
+  }
 
   // A raster image has no text to edit. An SVG does, and goes to the editor,
   // which offers the preview.

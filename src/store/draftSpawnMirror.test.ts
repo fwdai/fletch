@@ -49,6 +49,7 @@ const makeStore = () => {
       },
     ],
     composerDrafts: {},
+    editorDrafts: {},
     customAgents: [],
     modelsByAgent: {},
     skills: [],

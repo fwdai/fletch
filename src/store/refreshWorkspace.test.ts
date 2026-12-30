@@ -161,6 +161,8 @@ describe("refreshWorkspace and an agent that ended elsewhere", () => {
       prStates: { titicaca: merged, "titicaca::docs": merged, fuji: open },
       prSets: { titicaca: [{ state: merged, checks: null }] },
       gitShortstats: { titicaca: { additions: 4, deletions: 2, files: 1 } },
+      // Shared between hosts, so not part of a host's blank state.
+      editorDrafts: {},
     };
     // biome-ignore lint/suspicious/noExplicitAny: test stub
     let patch: any;

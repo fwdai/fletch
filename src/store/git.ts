@@ -93,6 +93,13 @@ export interface GitSlice {
    *  Top-level like `gitBusy`, for the same reason: the write belongs to the
    *  host it was sent to, whichever is on screen when it lands. */
   editorSaves: Record<string, number>;
+  /** Edits the file editor could not save because the file changed on disk
+   *  under them, kept when the editor closes so the next editor over that
+   *  file offers the same choice instead of the text being gone. One per file
+   *  (`editorDraftKey`, ./editorDrafts), until the user picks a side there,
+   *  the agent goes (`dropAgentEntries`), or the app quits. Top-level like `editorSaves`: hosts reuse
+   *  agent ids, and the key says which host. */
+  editorDrafts: Record<string, string>;
   /** Sticky changes-state commit mode (Commit / & push / & open PR). Global
    *  across workspaces, persisted in settings until the user picks another. */
   gitCommitAction: GitCommitAction;
@@ -168,6 +175,8 @@ export interface GitSlice {
    *  settles — landed or failed, since either way nothing is left to wait
    *  for. */
   trackEditorSave: (scoped: string, save: Promise<unknown>) => void;
+  keepEditorDraft: (key: string, text: string) => void;
+  dropEditorDraft: (key: string) => void;
   /** Post a panel action's outcome under `scoped`, to lapse on its own. */
   noteGitAction: (scoped: string, text: string) => void;
   setGitCommitAction: (action: GitCommitAction) => void;
@@ -455,6 +464,7 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get, { api, hostId }
     gitBusy: {},
     gitNotices: {},
     editorSaves: {},
+    editorDrafts: {},
     gitCommitAction: "agent-commit-pr" as GitCommitAction,
     publishApprovalWait: DEFAULT_PUBLISH_APPROVAL_WAIT,
     autoArchiveIdleDays: DEFAULT_AUTO_ARCHIVE_IDLE_DAYS,
@@ -705,6 +715,15 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get, { api, hostId }
         });
       void save.then(settled, settled);
     },
+
+    keepEditorDraft: (key, text) =>
+      set((s) => ({ editorDrafts: { ...s.editorDrafts, [key]: text } })),
+    dropEditorDraft: (key) =>
+      set((s) => {
+        if (!(key in s.editorDrafts)) return s;
+        const { [key]: _dropped, ...editorDrafts } = s.editorDrafts;
+        return { editorDrafts };
+      }),
 
     runGitBusy: async (k, label, fn) => {
       if (gitBusyOwners.has(k)) return undefined;

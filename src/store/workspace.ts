@@ -461,7 +461,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (set, get, eng
         // maps (its PR, its diff).
         set((state) => {
           return {
-            ...dropAgentEntries(state, rec.id),
+            ...dropAgentEntries(state, rec.id, hostId),
             workspace: adoptSpawnedAgent(state.workspace, rec),
             selectedAgentId: rec.id,
             managedLogs: { ...state.managedLogs, [rec.id]: [] },
@@ -496,7 +496,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (set, get, eng
         // so a recycled name can't mount against its archived predecessor (see
         // adoptSpawnedAgent), whose per-agent state goes with it.
         set((state) => ({
-          ...dropAgentEntries(state, rec.id),
+          ...dropAgentEntries(state, rec.id, hostId),
           workspace: adoptSpawnedAgent(state.workspace, rec),
           selectedAgentId: rec.id,
           activeDraftId: null,
@@ -846,7 +846,7 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (set, get, eng
         // keeps a snapshot fetched before the commit from re-adding the row.
         markPendingHide(hostId, id, "discard");
         set((s) => ({
-          ...dropAgentEntries(s, id),
+          ...dropAgentEntries(s, id, hostId),
           workspace: s.workspace ? applyPendingHides(hostId, s.workspace) : s.workspace,
           selectedAgentId: s.selectedAgentId === id ? null : s.selectedAgentId,
         }));

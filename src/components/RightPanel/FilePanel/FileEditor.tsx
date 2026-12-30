@@ -15,6 +15,7 @@ import { ImagePreview } from "@/components/RightPanel/ImagePreview";
 import { CODE_THEMES } from "@/data/codeThemes";
 import { langLabel } from "@/data/languages";
 import { useAppStore } from "@/store";
+import { editorDraftKey } from "@/store/editorDrafts";
 import { gitScopeKey } from "@/store/git";
 import { bytesToBase64 } from "@/util/base64";
 import { useHljsTheme } from "@/util/codeTheme";
@@ -34,10 +35,11 @@ interface FileEditorProps {
   onReload: () => void;
 }
 
-/** Shown wherever nobody is left to choose: the editor closed on edits it
- *  could not save without undoing a change. */
+/** Shown when the editor closes on edits it could not save without undoing a
+ *  change: nobody is left on screen to choose, so the edits are kept for the
+ *  file's next opening (`GitSlice.editorDrafts`). */
 const notSaved = (path: string) =>
-  `Your edits to ${path} were not saved: the file changed on disk.`;
+  `Your edits to ${path} were not saved because the file changed on disk. They are kept until you quit: open the file to choose which version stays.`;
 
 export function FileEditor({
   agent,
@@ -51,7 +53,16 @@ export function FileEditor({
 }: FileEditorProps) {
   const { api, hostId } = useEngine();
   const originalText = file.text;
-  const [value, setValue] = useState(originalText);
+  // Edits an earlier editor over this file could not save (the file had
+  // changed under them) and left for this one. They are the buffer, and the
+  // conflict stands until the user picks a side. Kept edits that match what
+  // the file now holds have nothing left to settle.
+  const draftKey = editorDraftKey(hostId, agent.id, path);
+  const [kept] = useState(() => {
+    const draft = useAppStore.getState().editorDrafts[draftKey];
+    return draft !== undefined && draft !== originalText ? draft : undefined;
+  });
+  const [value, setValue] = useState(kept ?? originalText);
   // Files auto-save a short beat after you stop typing — no Save button. This
   // drives the quiet status line; `savedRef` tracks what's currently on disk.
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -141,7 +152,7 @@ export function FileEditor({
 
   // The file changed on disk under edits of this buffer's own. Saving stops
   // until the user picks a side.
-  const [conflict, setConflict] = useState(false);
+  const [conflict, setConflict] = useState(kept !== undefined);
   // A Revert or a "Keep mine" is being carried out: the buffer is about to be
   // replaced, or written over the file as it stands. The editor takes no input
   // until that settles, so there is never typing to reconcile with it.
@@ -151,7 +162,7 @@ export function FileEditor({
     heldRef.current = on;
     setHeld(on);
   };
-  const conflictRef = useRef(false);
+  const conflictRef = useRef(kept !== undefined);
   // The buffer was given up for what is on disk: nothing of it is saved.
   const discardedRef = useRef(false);
   // The file as the editor last saw it on disk: what was loaded (absent, for a
@@ -198,6 +209,8 @@ export function FileEditor({
   const wrote = (text: string) => {
     savedRef.current = text;
     diskRef.current = { kind: "text", text };
+    // The buffer is on disk: nothing is left over for a later editor.
+    useAppStore.getState().dropEditorDraft(draftKey);
     setWrites((n) => n + 1);
   };
 
@@ -234,6 +247,11 @@ export function FileEditor({
     }, 600);
   };
 
+  // Kept edits this editor did not take up (they match the file) are done with.
+  useEffect(() => {
+    if (kept === undefined) useAppStore.getState().dropEditorDraft(draftKey);
+  }, [kept, draftKey]);
+
   // Let the "Saved" tick fade back to idle.
   useEffect(() => {
     if (saveState !== "saved") return;
@@ -256,18 +274,26 @@ export function FileEditor({
       // through the global banner instead of losing it silently. `getState()`
       // avoids a stale closure in cleanup.
       const say = useAppStore.getState().setLastError;
+      // Nobody is left to choose between the buffer and the file: keep the
+      // buffer for the editor that next opens it, and say so the first time.
+      const keep = (text: string) => {
+        const store = useAppStore.getState();
+        const known = store.editorDrafts[draftKey] !== undefined;
+        store.keepEditorDraft(draftKey, text);
+        if (!known) say(notSaved(path));
+      };
       void enqueue(async () => {
         const text = valueRef.current;
         if (text === savedRef.current) return;
-        if (conflictRef.current) return say(notSaved(path));
+        if (conflictRef.current) return keep(text);
         try {
-          if (!(await writeGuarded(text))) say(notSaved(path));
+          if (!(await writeGuarded(text))) keep(text);
         } catch (e) {
           say(`Couldn't save ${path}: ${String(e)}`);
         }
       });
     };
-  }, [agent.id, path, api, saves]);
+  }, [agent.id, path, api, saves, draftKey]);
 
   // Restore the agent's version on disk and in the editor.
   const revert = () => {
@@ -319,6 +345,7 @@ export function FileEditor({
   const reload = () => {
     cancelTimer();
     discardedRef.current = true;
+    useAppStore.getState().dropEditorDraft(draftKey);
     onReload();
   };
 
