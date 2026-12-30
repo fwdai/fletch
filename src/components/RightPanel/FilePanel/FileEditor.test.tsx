@@ -215,17 +215,20 @@ describe("FileEditor · the file changed on disk", () => {
     expect(writes().at(-1)).toEqual(["one\nmine too\nand on\n", text("one\nmine too\n")]);
   });
 
-  it("keeps what is typed while Keep mine is writing, and saves it after", async () => {
+  it("takes no typing while Keep mine is writing", async () => {
     await conflict();
     const write = slowWrite();
     fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
-    // The write is on its way with the buffer as it was.
     await pass();
+    expect(box().readOnly).toBe(true);
     type("one\nmine\nand more\n");
+    expect(box().value).toBe("one\nmine\n");
+
     write.land();
     await pass();
-    expect(box().value).toBe("one\nmine\nand more\n");
+    expect(box().readOnly).toBe(false);
     expect(disk).toBe("one\nmine\n");
+    type("one\nmine\nand more\n");
     await pass(600);
     expect(disk).toBe("one\nmine\nand more\n");
   });
@@ -357,14 +360,14 @@ describe("FileEditor · its writes never overlap", () => {
 });
 
 describe("FileEditor · closing while Keep mine is writing", () => {
-  it("saves what was typed since, with no loss reported and no late write", async () => {
+  it("writes the buffer once, with no loss reported and no late write", async () => {
     const { unmount } = open();
     disk = "theirs\n";
     type("one\nmine\n");
     await pass(600);
+    type("one\nmine\nand more\n");
     const keep = slowWrite();
     fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
-    type("one\nmine\nand more\n");
     unmount();
     await pass();
     // Counted the whole time, so the Git panel keeps waiting.
@@ -483,6 +486,38 @@ describe("FileEditor · Revert and the closing save", () => {
     expect(disk).toBe("one\n");
     expect(useAppStore.getState().lastError).toBeNull();
   });
+  it("takes no typing while Revert is writing, so nothing typed can be lost to it", async () => {
+    const { unmount } = open();
+    type("one\nB\n");
+    await pass(600);
+    const revert = slowWrite();
+    fireEvent.click(revertButton() as HTMLElement);
+    await pass();
+    expect(box().readOnly).toBe(true);
+    type("one\nB\nC\n");
+    expect(box().value).toBe("one\nB\n");
+
+    unmount();
+    revert.land();
+    await pass();
+    expect(writes().map((w) => w[0])).toEqual(["one\nB\n", "one\n"]);
+    expect(disk).toBe("one\n");
+  });
+
+  it("takes typing again once Revert has landed, or has failed", async () => {
+    open();
+    type("one\nB\n");
+    await pass(600);
+    const revert = slowWrite();
+    fireEvent.click(revertButton() as HTMLElement);
+    await pass();
+    revert.fail();
+    await pass();
+    expect(box().readOnly).toBe(false);
+    type("one\nB\nC\n");
+    await pass(600);
+    expect(disk).toBe("one\nB\nC\n");
+  });
 });
 
 describe("FileEditor · the Diff view follows the editor's writes", () => {
@@ -532,6 +567,26 @@ describe("FileViewer · reading a file the editor is still saving", () => {
     expect(readCheckoutFile).toHaveBeenCalledTimes(2);
     expect(box().value).toBe("one\nB\n");
 
+    type("one\nB\nC\n");
+    await pass(600);
+    expect(disk).toBe("one\nB\nC\n");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("loads afresh on switching the base there and back while the save is still on its way", async () => {
+    const { rerender } = render(view("head"));
+    await pass();
+    type("one\nB\n");
+    const closing = slowWrite();
+    rerender(view("fork"));
+    rerender(view("head"));
+    await pass();
+    // Not the contents kept from the first visit to this base.
+    expect(document.querySelector("textarea")).toBeNull();
+
+    closing.land();
+    await pass();
+    expect(box().value).toBe("one\nB\n");
     type("one\nB\nC\n");
     await pass(600);
     expect(disk).toBe("one\nB\nC\n");

@@ -17,10 +17,15 @@ interface FileViewerProps {
 }
 
 /** One load of the file and the view over it. "Reload" in the editor is a
- *  fresh load: read again, routed again, a new editor. */
+ *  fresh load: read again, routed again, a new editor. So is a change of
+ *  what diffs measure against: the editor is remounted for it either way, and
+ *  a load kept from an earlier visit to that base would hand it contents from
+ *  before its own saves. */
 export function FileViewer(props: FileViewerProps) {
   const [load, setLoad] = useState(0);
-  return <FileLoad key={load} {...props} onReload={() => setLoad((n) => n + 1)} />;
+  return (
+    <FileLoad key={`${load}:${props.diffBase}`} {...props} onReload={() => setLoad((n) => n + 1)} />
+  );
 }
 
 function FileLoad({

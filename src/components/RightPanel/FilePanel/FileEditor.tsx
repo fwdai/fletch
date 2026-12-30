@@ -140,10 +140,17 @@ export function FileEditor({
   };
 
   // The file changed on disk under edits of this buffer's own. Saving stops
-  // until the user picks a side; `resolving` while that choice is being
-  // carried out.
+  // until the user picks a side.
   const [conflict, setConflict] = useState(false);
-  const [resolving, setResolving] = useState(false);
+  // A Revert or a "Keep mine" is being carried out: the buffer is about to be
+  // replaced, or written over the file as it stands. The editor takes no input
+  // until that settles, so there is never typing to reconcile with it.
+  const [held, setHeld] = useState(false);
+  const heldRef = useRef(false);
+  const hold = (on: boolean) => {
+    heldRef.current = on;
+    setHeld(on);
+  };
   const conflictRef = useRef(false);
   // The buffer was given up for what is on disk: nothing of it is saved.
   const discardedRef = useRef(false);
@@ -155,8 +162,6 @@ export function FileEditor({
       ? { kind: "missing" }
       : { kind: "text", text: originalText },
   );
-  // The editor is closed: nothing is scheduled any more.
-  const closedRef = useRef(false);
 
   const cancelTimer = () => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -242,9 +247,7 @@ export function FileEditor({
   // settled the conflict, and a save in flight has moved what to expect.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the closing save is the path's and agent's
   useEffect(() => {
-    closedRef.current = false;
     return () => {
-      closedRef.current = true;
       cancelTimer();
       if (discardedRef.current) return;
       if (queuedRef.current === 0 && valueRef.current === savedRef.current) return;
@@ -269,6 +272,7 @@ export function FileEditor({
   // Restore the agent's version on disk and in the editor.
   const revert = () => {
     cancelTimer();
+    hold(true);
     return enqueue(async () => {
       setSaveState("saving");
       try {
@@ -283,31 +287,30 @@ export function FileEditor({
         // editor must keep showing them rather than claim a revert that failed.
         setSaveState("error");
         setLastError(`Couldn't revert ${name}: ${String(e)}`);
+      } finally {
+        hold(false);
       }
     });
   };
 
   // Settle a conflict for the buffer: write it over what is on disk, the one
   // unguarded write, because the user asked for it knowing the file changed.
-  // The buffer is left alone, so what is typed meanwhile stays and is saved —
-  // by the next autosave, or by the closing save if the editor closes first.
   const keepMine = () => {
     cancelTimer();
-    setResolving(true);
+    hold(true);
     return enqueue(async () => {
-      const text = valueRef.current;
       setSaveState("saving");
       try {
+        const text = valueRef.current;
         await api.writeCheckoutFile(agent.id, path, text);
         wrote(text);
         conflictRef.current = false;
         setConflict(false);
-        if (valueRef.current === text) setSaveState("idle");
-        else if (!closedRef.current) scheduleSave();
+        setSaveState("idle");
       } catch {
         setSaveState("error");
       } finally {
-        setResolving(false);
+        hold(false);
       }
     });
   };
@@ -320,6 +323,7 @@ export function FileEditor({
   };
 
   const onChange = (next: string) => {
+    if (heldRef.current) return;
     setBuffer(next);
     // A conflicted buffer keeps what is typed; it is saved once a side is picked.
     if (!conflictRef.current) scheduleSave();
@@ -380,7 +384,7 @@ export function FileEditor({
       />
 
       {/* Above the views, not inside one: saving has stopped whichever is showing. */}
-      {conflict && <ConflictBanner busy={resolving} onReload={reload} onKeepMine={keepMine} />}
+      {conflict && <ConflictBanner busy={held} onReload={reload} onKeepMine={keepMine} />}
 
       {diffView ? (
         <FileDiff
@@ -429,6 +433,7 @@ export function FileEditor({
               <textarea
                 ref={taRef}
                 className="fp-ta"
+                readOnly={held}
                 value={value}
                 wrap="off"
                 spellCheck={false}
@@ -454,7 +459,7 @@ export function FileEditor({
           <>
             <span className="fp-meta-dot">·</span>
             <span>{lines.length} lines</span>
-            {conflict && !resolving ? (
+            {conflict && !held ? (
               <>
                 <span className="fp-meta-dot">·</span>
                 <span className="fp-meta-failed">Not saved</span>
@@ -487,6 +492,7 @@ export function FileEditor({
           <button
             className="fp-meta-btn iflex-center"
             title="Discard edits, restore the agent's version"
+            disabled={held}
             onClick={() => void revert()}
           >
             <Icon name="refresh" size={11} /> Revert
