@@ -1,10 +1,16 @@
 import { useCallback } from "react";
 import { useAppStore, useHostId } from "@/store";
-import { gitScopeKey } from "@/store/git";
+import { gitScopeKey, splitCheckoutKey } from "@/store/git";
+
+/** What the panel shows while the file editor's last write is still on its
+ *  way to disk. */
+const SAVING = "Saving your edits…";
 
 /** Two short-lived UI signals the panel shows for actions that otherwise
  *  leave no visible trace:
- *  - `busy`: the in-flight async verb (dimmed body, spinner, busy CTA),
+ *  - `busy`: the in-flight async verb (dimmed body, spinner, busy CTA). A
+ *    write of the file editor counts too: until it lands, an action here
+ *    would run on a tree that is about to change,
  *  - `notice`: a transient confirmation toast (push/pull/rebase, delegation).
  *  Both live in the store, keyed by environment and checkout: an action
  *  outlives the section that started it (the section mounts per checkout),
@@ -15,7 +21,10 @@ import { gitScopeKey } from "@/store/git";
 export function useTransientFeedback(checkout: string) {
   const envId = useHostId();
   const scoped = gitScopeKey(envId, checkout);
-  const busy = useAppStore((s) => s.gitBusy[scoped] ?? null);
+  const saves = gitScopeKey(envId, splitCheckoutKey(checkout).agentId);
+  const busy = useAppStore(
+    (s) => s.gitBusy[scoped] ?? ((s.editorSaves[saves] ?? 0) > 0 ? SAVING : null),
+  );
   const notice = useAppStore((s) => s.gitNotices[scoped] ?? null);
   const runGitBusy = useAppStore((s) => s.runGitBusy);
   const noteGitAction = useAppStore((s) => s.noteGitAction);

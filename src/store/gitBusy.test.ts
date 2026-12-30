@@ -104,3 +104,43 @@ describe("noteGitAction", () => {
     expect(store.getState().gitNotices).toEqual({ [local]: "Pushed to origin" });
   });
 });
+
+describe("trackEditorSave", () => {
+  const key = gitScopeKey(LOCAL_ENVIRONMENT_ID, "a1");
+  const flushed = () => new Promise((r) => setTimeout(r, 0));
+
+  it("counts a write until it lands", async () => {
+    const store = makeStore();
+    const save = deferred<void>();
+    store.getState().trackEditorSave(key, save.promise);
+    expect(store.getState().editorSaves[key]).toBe(1);
+    save.resolve();
+    await flushed();
+    expect(key in store.getState().editorSaves).toBe(false);
+  });
+
+  it("stops counting a write that failed: nothing is left to wait for", async () => {
+    const store = makeStore();
+    store.getState().trackEditorSave(key, Promise.reject(new Error("disk full")));
+    await flushed();
+    expect(key in store.getState().editorSaves).toBe(false);
+  });
+
+  it("counts overlapping writes until the last settles, per agent and host", async () => {
+    const store = makeStore();
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const elsewhere = gitScopeKey("studio", "a1");
+    store.getState().trackEditorSave(key, first.promise);
+    store.getState().trackEditorSave(key, second.promise);
+    store.getState().trackEditorSave(elsewhere, deferred<void>().promise);
+    expect(store.getState().editorSaves[key]).toBe(2);
+    first.resolve();
+    await flushed();
+    expect(store.getState().editorSaves[key]).toBe(1);
+    second.resolve();
+    await flushed();
+    expect(key in store.getState().editorSaves).toBe(false);
+    expect(store.getState().editorSaves[elsewhere]).toBe(1);
+  });
+});

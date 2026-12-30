@@ -86,6 +86,13 @@ export interface GitSlice {
   /** The Git panel's transient confirmation per checkout ("Pushed to origin"),
    *  keyed like `gitBusy`, self-expiring like `delegationNotices`. */
   gitNotices: Record<string, string>;
+  /** The file editor's writes still on their way to disk, counted per agent
+   *  under `gitScopeKey(environment, agentId)`. A git action started before
+   *  they land would commit without the edit, or have a stash undone by it,
+   *  so the Git panel reads as busy while any is (`useTransientFeedback`).
+   *  Top-level like `gitBusy`, for the same reason: the write belongs to the
+   *  host it was sent to, whichever is on screen when it lands. */
+  editorSaves: Record<string, number>;
   /** Sticky changes-state commit mode (Commit / & push / & open PR). Global
    *  across workspaces, persisted in settings until the user picks another. */
   gitCommitAction: GitCommitAction;
@@ -157,6 +164,10 @@ export interface GitSlice {
    *  Exclusive: a call while the lock is held does nothing and resolves
    *  `undefined`, and only the holder's completion releases it. */
   runGitBusy: (scoped: string, label: string, fn: () => Promise<unknown>) => Promise<unknown>;
+  /** Count `save`, a write of the file editor, under `scoped` until it
+   *  settles — landed or failed, since either way nothing is left to wait
+   *  for. */
+  trackEditorSave: (scoped: string, save: Promise<unknown>) => void;
   /** Post a panel action's outcome under `scoped`, to lapse on its own. */
   noteGitAction: (scoped: string, text: string) => void;
   setGitCommitAction: (action: GitCommitAction) => void;
@@ -443,6 +454,7 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get, { api, hostId }
     delegationNotices: {},
     gitBusy: {},
     gitNotices: {},
+    editorSaves: {},
     gitCommitAction: "agent-commit-pr" as GitCommitAction,
     publishApprovalWait: DEFAULT_PUBLISH_APPROVAL_WAIT,
     autoArchiveIdleDays: DEFAULT_AUTO_ARCHIVE_IDLE_DAYS,
@@ -682,6 +694,16 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get, { api, hostId }
           });
         }, DELEGATION_NOTICE_MS),
       );
+    },
+
+    trackEditorSave: (k, save) => {
+      set((s) => ({ editorSaves: { ...s.editorSaves, [k]: (s.editorSaves[k] ?? 0) + 1 } }));
+      const settled = () =>
+        set((s) => {
+          const { [k]: count = 1, ...rest } = s.editorSaves;
+          return { editorSaves: count > 1 ? { ...rest, [k]: count - 1 } : rest };
+        });
+      void save.then(settled, settled);
     },
 
     runGitBusy: async (k, label, fn) => {

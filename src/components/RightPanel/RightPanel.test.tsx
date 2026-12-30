@@ -7,8 +7,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRecord, GitState, PrState } from "@/api";
 import { useAppStore } from "@/store";
-import { checkoutKey } from "@/store/git";
-import { fireEvent, render, screen } from "@/test/render";
+import { LOCAL_ENVIRONMENT_ID } from "@/store/environments";
+import { checkoutKey, gitScopeKey } from "@/store/git";
+import type { AppState } from "@/store/types";
+import { act, fireEvent, render, screen } from "@/test/render";
 import { RightPanel } from "./index";
 
 // The code views fetch diffs and files, which have nothing to say here.
@@ -248,5 +250,36 @@ describe("RightPanel · the editor and git actions are never on screen together"
     fireEvent.click(screen.getByRole("button", { name: "Hide git details" }));
     expect(screen.getByText("editing a.ts")).toBeTruthy();
     expect(actions().hidden).toBe(true);
+  });
+});
+
+describe("RightPanel · git actions wait for the editor's last write", () => {
+  const saves = gitScopeKey(LOCAL_ENVIRONMENT_ID, "a1");
+  const main = () => document.querySelector(".git-foot .gsa-main") as HTMLButtonElement;
+
+  it("reads as busy and runs nothing while a write is on its way, then acts", () => {
+    const delegateAction = vi.fn(async () => {});
+    useAppStore.setState({
+      delegateAction,
+      github: { authenticated: true } as AppState["github"],
+      editorSaves: { [saves]: 1 },
+    });
+    render(<RightPanel agent={agent} />);
+    expect(main().textContent).toContain("Saving your edits…");
+    expect(main().disabled).toBe(true);
+    fireEvent.click(main());
+    expect(delegateAction).not.toHaveBeenCalled();
+
+    act(() => useAppStore.setState({ editorSaves: {} }));
+    expect(main().textContent).not.toContain("Saving your edits…");
+    expect(main().disabled).toBe(false);
+    fireEvent.click(main());
+    expect(delegateAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not wait on another workspace's writes", () => {
+    useAppStore.setState({ editorSaves: { [gitScopeKey(LOCAL_ENVIRONMENT_ID, "a2")]: 1 } });
+    render(<RightPanel agent={agent} />);
+    expect(main().textContent).not.toContain("Saving your edits…");
   });
 });
