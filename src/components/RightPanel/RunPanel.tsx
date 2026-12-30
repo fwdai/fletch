@@ -12,6 +12,7 @@ import {
   withFallbackRows,
 } from "@/components/RunConfig";
 import { useAppStore } from "@/store";
+import { noteRunByUser } from "@/store/previewAutoStart";
 import { CLOUD_MACHINE, LINUX_VM } from "@/util/sandboxNames";
 import { useXterm } from "@/util/useXterm";
 import { inCloud } from "@/util/workspaceKind";
@@ -31,9 +32,9 @@ import { RunSettingsSheet } from "./RunSettingsSheet";
 // scrollback, and scrolling.
 
 export function RunPanel({ agent }: { agent: AgentRecord }) {
-  const { api, events } = useEngine();
+  const { api, events, hostId } = useEngine();
   // The run is owned by the store (fed by an app-wide `run:state` subscription)
-  // so the Run tab's running dot survives this panel unmounting on a tab switch.
+  // so the Preview tab's running dot survives this panel unmounting on a tab switch.
   const status = useAppStore((s) => s.runs[agent.id]);
   const phase = status?.phase ?? "idle";
   const applyRunState = useAppStore((s) => s.applyRunState);
@@ -44,6 +45,11 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [rows, setRows] = useState<SetupRow[]>([]);
   const [ecosystem, setEcosystem] = useState<string | null>(null);
+  // The agent whose checkout the rows above were last detected for: until it
+  // is this one, an empty table says nothing yet.
+  const [detectedFor, setDetectedFor] = useState<string | null>(null);
+  // Likewise the agent the two settings layers were last loaded for.
+  const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const termRef = useRef<Terminal | null>(null);
 
   // Load the project's run settings (the base every agent inherits) and this
@@ -53,15 +59,19 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
     if (!agent.project_id) {
       setProjectValues({});
       setOverrides({});
+      setSettingsFor(agent.id);
       return;
     }
-    loadRunOverrides(api, agent.project_id).then((loaded) => {
+    const project = loadRunOverrides(api, agent.project_id).then((loaded) => {
       if (cancelled) return;
       setProjectValues(loaded);
     });
-    loadRunOverrides(api, agent.project_id, agent.id).then((loaded) => {
+    const own = loadRunOverrides(api, agent.project_id, agent.id).then((loaded) => {
       if (cancelled) return;
       setOverrides(loaded);
+    });
+    void Promise.all([project, own]).then(() => {
+      if (!cancelled) setSettingsFor(agent.id);
     });
     return () => {
       cancelled = true;
@@ -86,12 +96,14 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
         const primary = configs[0];
         setEcosystem(primary?.ecosystem ?? null);
         setRows(toSetupRows(primary?.rows ?? []));
+        setDetectedFor(agent.id);
       })
       .catch((err) => {
         if (cancelled) return;
         console.error("detectRunConfig failed", err);
         setRows([]);
         setEcosystem(null);
+        setDetectedFor(agent.id);
       });
     return () => {
       cancelled = true;
@@ -238,6 +250,9 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
   const linkLive = phase === "running" && runPort != null;
 
   const onPlay = () => {
+    // The app starts by itself when a turn ends; one stopped by hand is left
+    // stopped until it is started by hand again.
+    noteRunByUser(hostId, agent.id, isActive);
     if (isActive) {
       void api.runStop(agent.id);
     } else {
@@ -265,6 +280,16 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
   // A stopped VM's checkout can't be read, so an empty detection there says
   // nothing about the repo — say what will fill it instead.
   const vmAsleep = boxPhase === "stopped" && rows.length === 0 && !isActive;
+  // Nothing the project could be started with, once that is known: neither
+  // detected in the checkout nor set for the project or this workspace.
+  const nothingToRun =
+    detectedFor === agent.id &&
+    settingsFor === agent.id &&
+    phase === "idle" &&
+    !vmAsleep &&
+    devCmd.trim() === "";
+  const repoPath = agent.repos[0]?.repo_path;
+  const openProjectSettings = useAppStore((s) => s.openProjectSettings);
   const vm = inCloud(agent) ? CLOUD_MACHINE.label.toLowerCase() : LINUX_VM.label;
 
   return (
@@ -313,6 +338,20 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
       {vmAsleep && (
         <div className="run-hint text-sm">
           The {vm} is stopped — Start wakes it and detects the run command.
+        </div>
+      )}
+      {nothingToRun && (
+        <div className="run-hint text-sm">
+          Nothing to preview yet: no command that starts this project was found.{" "}
+          {repoPath && (
+            <button
+              type="button"
+              className="run-hint-link"
+              onClick={() => openProjectSettings(repoPath, "run")}
+            >
+              Set one in project settings
+            </button>
+          )}
         </div>
       )}
 

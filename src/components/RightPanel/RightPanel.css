@@ -41,7 +41,7 @@
 .r-tab.active .count {
   color: var(--accent);
 }
-/* "Live" dot on the Run tab while the project's app is up — mirrors the Code
+/* "Live" dot on the Preview tab while the project's app is up — mirrors the Code
    panel's cms-live-dot.on so a running app is visible from any tab. */
 .r-tab-live-dot {
   width: 6px;

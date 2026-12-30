@@ -3,14 +3,14 @@ import { type FeatureItem, SetGroup, SetHead, SetRow, SetToggle } from "./primit
 
 const SIDE_PANELS: FeatureItem[] = [
   {
+    key: "preview",
+    title: "Preview",
+    sub: "The project's app and its output. It starts when the agent finishes a turn in the workspace you have open.",
+  },
+  {
     key: "code",
     title: "Code",
     sub: "The agent's changes and the files, with commit, push, and PR actions underneath.",
-  },
-  {
-    key: "run",
-    title: "Run",
-    sub: "Start the project's dev server.",
   },
   { key: "terminal", title: "Terminal", sub: "Interactive shell scoped to the checkout." },
 ];

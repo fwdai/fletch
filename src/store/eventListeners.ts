@@ -65,6 +65,7 @@ import {
   applyPrThreadsChanged,
   prWriteOrderOf,
 } from "./prEvents";
+import { shouldStartPreview } from "./previewAutoStart";
 import { refreshWorkspace } from "./refreshWorkspace";
 import type { AppSlice, SliceCreator } from "./types";
 import { applyBoxSetupEvent } from "./workspaceTypes";
@@ -348,6 +349,12 @@ export const registerEventListeners = async (engine: Engine, set: AppSet, get: A
             set((state) => ({
               unseenResults: { ...state.unseenResults, [e.agent_id]: true },
             }));
+          }
+          // The work is done: bring its result up beside it. A start that
+          // cannot be made (nothing to run, a sandbox without the panel) is
+          // not this turn's failure to report.
+          if (!turnFailed && shouldStartPreview(get(), hostId, e.agent_id)) {
+            void api.runStart(e.agent_id).catch(() => {});
           }
         }
       }

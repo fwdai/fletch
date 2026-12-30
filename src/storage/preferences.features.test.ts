@@ -23,3 +23,16 @@ describe("parseFeatures · the Git tab folded into Code", () => {
     expect(parse({}).code).toBe(DEFAULT_FEATURES.code);
   });
 });
+
+describe("parseFeatures · Run became Preview", () => {
+  it("is on by default, and for a layout saved while the Run tab defaulted off", () => {
+    expect(DEFAULT_FEATURES.preview).toBe(true);
+    expect(parse({ code: true, run: false }).preview).toBe(true);
+    expect(parse({ code: true, run: true }).preview).toBe(true);
+  });
+
+  it("drops the retired run flag, and keeps a choice made about Preview itself", () => {
+    expect(parse({ run: false })).not.toHaveProperty("run");
+    expect(parse({ preview: false }).preview).toBe(false);
+  });
+});

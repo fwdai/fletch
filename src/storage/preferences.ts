@@ -38,7 +38,9 @@ export interface FeatureFlags {
   /** The Code panel: the agent's changes and the file explorer/editor, with
    *  the git ladder and its actions docked beneath. */
   code: boolean;
-  run: boolean;
+  /** The Preview panel: the project's app, started when the agent finishes a
+   *  turn, with its output. */
+  preview: boolean;
   terminal: boolean;
   /** Show the context badge (usage + compact) in the conversation header. */
   tokenUsage: boolean;
@@ -50,7 +52,7 @@ export interface FeatureFlags {
 
 export const DEFAULT_FEATURES: FeatureFlags = {
   code: true,
-  run: false,
+  preview: true,
   terminal: false,
   tokenUsage: true,
   sidebarActiveFirst: true,
@@ -64,6 +66,9 @@ export function parseFeatures(raw: string | undefined): FeatureFlags {
       files?: boolean;
       diff?: boolean;
       git?: boolean;
+      // the Run tab's flag, which defaulted off; the Preview panel that took
+      // its place defaults on, so a value stored for it is not carried over
+      run?: boolean;
       // removed in this version; its presence marks a pre-migration blob
       statusBar?: boolean;
       // removed features; drop any stored value on read
@@ -93,6 +98,7 @@ export function parseFeatures(raw: string | undefined): FeatureFlags {
       files: _files,
       diff: _diff,
       git: _git,
+      run: _run,
       statusBar: _statusBar,
       autoEdit: _autoEdit,
       sidebarUsage: _sidebarUsage,
@@ -104,6 +110,7 @@ export function parseFeatures(raw: string | undefined): FeatureFlags {
     void _files;
     void _diff;
     void _git;
+    void _run;
     void _statusBar;
     void _autoEdit;
     void _sidebarUsage;

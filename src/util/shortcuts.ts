@@ -245,7 +245,7 @@ const ACTIONS: Record<string, Action> = {
   togglePanel: { whileTyping: true, run: () => onScreen().toggleRight() },
   panelCode: { whileTyping: true, run: () => showPanel("code", "code") },
   panelGit: { whileTyping: true, run: () => showPanel("git", "code") },
-  panelRun: { whileTyping: true, run: () => showPanel("run", "run", "runScripts") },
+  panelRun: { whileTyping: true, run: () => showPanel("run", "preview", "runScripts") },
   panelTerminal: { whileTyping: true, run: () => showPanel("term", "terminal", "sideShell") },
   toggleTheme: {
     whileTyping: true,

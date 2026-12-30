@@ -84,7 +84,7 @@ function state(over: Partial<AppState> = {}): AppState {
     activeEnvironmentId: LOCAL_ENVIRONMENT_ID,
     features: {
       code: true,
-      run: false,
+      preview: false,
       terminal: false,
       tokenUsage: true,
       sidebarActiveFirst: true,
