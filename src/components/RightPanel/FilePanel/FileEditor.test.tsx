@@ -7,13 +7,19 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { writeCheckoutFile } = vi.hoisted(() => ({ writeCheckoutFile: vi.fn() }));
+const { writeCheckoutFile, readCheckoutFile } = vi.hoisted(() => ({
+  writeCheckoutFile: vi.fn(),
+  readCheckoutFile: vi.fn(),
+}));
 vi.mock("@/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/api")>();
-  return { ...actual, api: { writeCheckoutFile } };
+  return { ...actual, api: { writeCheckoutFile, readCheckoutFile } };
 });
-// Highlighting and the diff view have nothing to say about saving.
-vi.mock("@/components/RightPanel/Code/DiffView", () => ({ FileDiff: () => null }));
+// Highlighting has nothing to say about saving; of the diff view, only which
+// revision of the file it was asked to show.
+vi.mock("@/components/RightPanel/Code/DiffView", () => ({
+  FileDiff: ({ rev }: { rev?: string }) => <div data-testid="diff" data-rev={rev} />,
+}));
 vi.mock("@/util/highlight", () => ({ highlightToHtml: (s: string) => s }));
 
 import type { AgentRecord, CheckoutFileContents, ExpectedOnDisk, WriteOutcome } from "@/api";
@@ -22,6 +28,7 @@ import { LOCAL_ENVIRONMENT_ID } from "@/store/environments";
 import { gitScopeKey } from "@/store/git";
 import { act, fireEvent, render, screen } from "@/test/render";
 import { FileEditor } from "./FileEditor";
+import { FileViewer } from "./FileViewer";
 
 const agent: AgentRecord = {
   id: "a1",
@@ -113,6 +120,7 @@ beforeEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
   disk = "one\n";
   onReload.mockReset();
+  readCheckoutFile.mockReset().mockImplementation(async () => contents(disk ?? ""));
   writeCheckoutFile
     .mockReset()
     .mockImplementation(async (...args: Parameters<typeof guardedWrite>) => guardedWrite(...args));
@@ -457,5 +465,83 @@ describe("FileEditor · its writes are counted until they settle", () => {
     unmount();
     expect(writeCheckoutFile).not.toHaveBeenCalled();
     expect(pending()).toBeUndefined();
+  });
+});
+
+describe("FileEditor · Revert and the closing save", () => {
+  it("leaves the reverted text on disk when the editor closes before Revert lands", async () => {
+    const { unmount } = open();
+    type("one\nB\n");
+    await pass(600);
+    const revert = slowWrite();
+    fireEvent.click(revertButton() as HTMLElement);
+    await pass();
+    unmount();
+    revert.land();
+    await pass();
+    expect(writes().map((w) => w[0])).toEqual(["one\nB\n", "one\n"]);
+    expect(disk).toBe("one\n");
+    expect(useAppStore.getState().lastError).toBeNull();
+  });
+});
+
+describe("FileEditor · the Diff view follows the editor's writes", () => {
+  const rev = () => screen.getByTestId("diff").getAttribute("data-rev");
+
+  it("is asked for a new revision once Keep mine has written", async () => {
+    open();
+    type("one\nmine\n");
+    fireEvent.click(screen.getByTitle("Show what the agent changed"));
+    disk = "theirs\n";
+    await pass(600);
+    const before = rev();
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    await pass();
+    expect(disk).toBe("one\nmine\n");
+    expect(rev()).not.toBe(before);
+  });
+
+  it("is asked for a new revision when an autosave lands while it shows", async () => {
+    open();
+    type("one\ntwo\n");
+    fireEvent.click(screen.getByTitle("Show what the agent changed"));
+    const before = rev();
+    await pass(600);
+    expect(rev()).not.toBe(before);
+  });
+});
+
+describe("FileViewer · reading a file the editor is still saving", () => {
+  const view = (diffBase: "head" | "fork") => (
+    <FileViewer agent={agent} path="a.ts" diffBase={diffBase} onBack={() => {}} />
+  );
+
+  it("shows the closing save in the editor that replaces it, and the next save succeeds", async () => {
+    const { rerender } = render(view("head"));
+    await pass();
+    type("one\nB\n");
+    // Changing what diffs measure against remounts the editor: the old one
+    // starts its closing save as the new load is asked for.
+    const closing = slowWrite();
+    rerender(view("fork"));
+    await pass();
+    expect(readCheckoutFile).toHaveBeenCalledTimes(1);
+
+    closing.land();
+    await pass();
+    expect(readCheckoutFile).toHaveBeenCalledTimes(2);
+    expect(box().value).toBe("one\nB\n");
+
+    type("one\nB\nC\n");
+    await pass(600);
+    expect(disk).toBe("one\nB\nC\n");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("reads at once when no save is on its way", async () => {
+    render(view("head"));
+    await pass();
+    expect(readCheckoutFile).toHaveBeenCalledTimes(1);
+    expect(box().value).toBe("one\n");
   });
 });

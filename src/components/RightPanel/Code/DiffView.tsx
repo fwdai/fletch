@@ -195,20 +195,23 @@ export function DiffPane({
 }
 
 /** Self-contained file diff for the editor's Diff toggle, where there's no
- *  follow/fresh behavior. */
+ *  follow/fresh behavior. `rev` moves when the editor has written the file,
+ *  so the diff shown is of what is on disk now. */
 export function FileDiff({
   agentId,
   path,
   lang,
   isBuiltInTheme,
   base,
+  rev,
 }: {
   agentId: string;
   path: string;
   lang: string;
   isBuiltInTheme: boolean;
   base?: DiffBaseMode;
+  rev?: string;
 }) {
-  const diff = useFileDiff(agentId, path, undefined, base);
+  const diff = useFileDiff(agentId, path, rev, base);
   return <DiffPane diff={diff} lang={lang} isBuiltInTheme={isBuiltInTheme} />;
 }

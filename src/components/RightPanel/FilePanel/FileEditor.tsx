@@ -82,13 +82,20 @@ export function FileEditor({
   const hlRef = useRef<HTMLPreElement>(null);
   const gutRef = useRef<HTMLDivElement>(null);
   // Autosave bookkeeping: last text written to disk, the latest buffer (for
-  // the unmount flush), and the pending debounce timer.
+  // the writes, which outlive a render and the editor itself), and the pending
+  // debounce timer.
   const savedRef = useRef(originalText);
   const valueRef = useRef(value);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    valueRef.current = value;
-  }, [value]);
+  // The buffer changes in one place, state and ref together. A write still
+  // queued when the editor closes reads the ref, and an effect that synced it
+  // after a render would never run for a change made by then.
+  const setBuffer = (next: string) => {
+    valueRef.current = next;
+    setValue(next);
+  };
+  // Moves with every write that lands, for views drawn from the file on disk.
+  const [writes, setWrites] = useState(0);
 
   const lines = value.split("\n");
   const origLines = useMemo(() => originalText.split("\n"), [originalText]);
@@ -186,6 +193,7 @@ export function FileEditor({
   const wrote = (text: string) => {
     savedRef.current = text;
     diskRef.current = { kind: "text", text };
+    setWrites((n) => n + 1);
   };
 
   const flagConflict = () => {
@@ -267,7 +275,7 @@ export function FileEditor({
         // Not over a change this editor has not seen: that is the conflict's
         // to settle, and the buffer stays as it is.
         if (!(await writeGuarded(originalText))) return flagConflict();
-        setValue(originalText);
+        setBuffer(originalText);
         setSaveState("idle");
         requestAnimationFrame(syncScroll);
       } catch (e) {
@@ -312,7 +320,7 @@ export function FileEditor({
   };
 
   const onChange = (next: string) => {
-    setValue(next);
+    setBuffer(next);
     // A conflicted buffer keeps what is typed; it is saved once a side is picked.
     if (!conflictRef.current) scheduleSave();
   };
@@ -381,6 +389,7 @@ export function FileEditor({
           lang={file.lang}
           isBuiltInTheme={isBuiltInTheme}
           base={diffBase}
+          rev={String(writes)}
         />
       ) : preview ? (
         <ImagePreview image={preview} name={name} />
