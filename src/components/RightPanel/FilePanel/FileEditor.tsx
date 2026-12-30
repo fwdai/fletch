@@ -1,6 +1,9 @@
 // The Files-panel editor: a transparent <textarea> over a live
 // syntax-highlight layer, with line numbers and a git-style change gutter.
-// Edit, ⌘S to save, Revert to restore the agent's version. The "Diff" toggle
+// Edit, ⌘S to save, Revert to restore the agent's version. A save never
+// overwrites a change the editor has not seen: the agent and git write these
+// files too, so every save names the text it expects to replace, and one that
+// finds something else stops for the user to choose. The "Diff" toggle
 // swaps the editor for a read-only unified diff of the agent's changes, and an
 // SVG's "Preview" toggle for the image it draws.
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -16,6 +19,7 @@ import { gitScopeKey } from "@/store/git";
 import { bytesToBase64 } from "@/util/base64";
 import { useHljsTheme } from "@/util/codeTheme";
 import { highlightToHtml } from "@/util/highlight";
+import { ConflictBanner } from "./ConflictBanner";
 import { ViewerHeader } from "./ViewerHeader";
 
 interface FileEditorProps {
@@ -26,9 +30,25 @@ interface FileEditorProps {
   file: CheckoutFileContents;
   diffBase: DiffBaseMode;
   onBack: () => void;
+  /** Load the file afresh, in a new editor. */
+  onReload: () => void;
 }
 
-export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: FileEditorProps) {
+/** Shown wherever nobody is left to choose: the editor closed on edits it
+ *  could not save without undoing a change. */
+const notSaved = (path: string) =>
+  `Your edits to ${path} were not saved: the file changed on disk.`;
+
+export function FileEditor({
+  agent,
+  path,
+  name,
+  dir,
+  file,
+  diffBase,
+  onBack,
+  onReload,
+}: FileEditorProps) {
   const { api, hostId } = useEngine();
   const originalText = file.text;
   const [value, setValue] = useState(originalText);
@@ -112,27 +132,53 @@ export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: F
     if (gutRef.current) gutRef.current.scrollTop = ta.scrollTop;
   };
 
+  // The file changed on disk under edits of this buffer's own. Saving stops
+  // until the user picks a side; `resolving` while that choice is being
+  // carried out.
+  const [conflict, setConflict] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const conflictRef = useRef(false);
+  // The buffer was given up for what is on disk: nothing of it is saved.
+  const discardedRef = useRef(false);
+  // What the editor believes the file reads as: what was loaded (nothing, for
+  // a file shown from its deleted contents), then whatever it last wrote.
+  const diskRef = useRef(file.status === "D" ? "" : originalText);
+
+  const cancelTimer = () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
+  };
+
   // Every write is counted in the store until it settles, so git actions on
-  // this workspace wait for it (`GitSlice.editorSaves`).
+  // this workspace wait for it (`GitSlice.editorSaves`). With `expected` it is
+  // guarded: the host writes only if the file still reads as that.
   const saves = gitScopeKey(hostId, agent.id);
-  const write = (text: string) => {
-    const save = api.writeCheckoutFile(agent.id, path, text);
+  const write = (text: string, expected?: string) => {
+    const save = api.writeCheckoutFile(agent.id, path, text, expected);
     useAppStore.getState().trackEditorSave(saves, save);
     return save;
+  };
+  const wrote = (text: string) => {
+    savedRef.current = text;
+    diskRef.current = text;
+  };
+
+  const flagConflict = () => {
+    cancelTimer();
+    conflictRef.current = true;
+    setConflict(true);
+    setSaveState("idle");
   };
 
   // Write the latest buffer to disk if it differs from what's there.
   const flush = async () => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+    cancelTimer();
     const text = valueRef.current;
-    if (text === savedRef.current) return;
+    if (text === savedRef.current || conflictRef.current) return;
     setSaveState("saving");
     try {
-      await write(text);
-      savedRef.current = text;
+      if ((await write(text, diskRef.current)) === "changed") return flagConflict();
+      wrote(text);
       // Only settle to "saved" if no newer keystroke landed mid-write.
       setSaveState(valueRef.current === text ? "saved" : "saving");
     } catch {
@@ -143,7 +189,7 @@ export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: F
   // Debounce a save after typing stops.
   const scheduleSave = () => {
     setSaveState("saving");
-    if (timerRef.current) clearTimeout(timerRef.current);
+    cancelTimer();
     timerRef.current = setTimeout(() => {
       void flush();
     }, 600);
@@ -162,29 +208,33 @@ export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: F
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
       const text = valueRef.current;
-      if (text !== savedRef.current) {
-        // The component is unmounting, so local state is gone — surface a
-        // failed final save through the global banner instead of losing it
-        // silently. `getState()` avoids a stale closure in cleanup.
-        const save = api.writeCheckoutFile(agent.id, path, text);
-        useAppStore.getState().trackEditorSave(saves, save);
-        void save.catch((e) => {
-          useAppStore.getState().setLastError(`Couldn't save ${path}: ${String(e)}`);
-        });
-      }
+      if (text === savedRef.current || discardedRef.current) return;
+      // The component is unmounting, so local state is gone — surface a final
+      // save that failed, or could not be made without undoing a change,
+      // through the global banner instead of losing it silently. `getState()`
+      // avoids a stale closure in cleanup.
+      const say = useAppStore.getState().setLastError;
+      if (conflictRef.current) return say(notSaved(path));
+      const save = api.writeCheckoutFile(agent.id, path, text, diskRef.current);
+      useAppStore.getState().trackEditorSave(saves, save);
+      void save.then(
+        (outcome) => {
+          if (outcome === "changed") say(notSaved(path));
+        },
+        (e) => say(`Couldn't save ${path}: ${String(e)}`),
+      );
     };
   }, [agent.id, path, api, saves]);
 
   const revert = async () => {
     // Restore the agent's version on disk and in the editor.
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+    cancelTimer();
     setSaveState("saving");
     try {
-      await write(originalText);
-      savedRef.current = originalText;
+      // Not over a change this editor has not seen: that is the conflict's to
+      // settle, and the buffer stays as it is.
+      if ((await write(originalText, diskRef.current)) === "changed") return flagConflict();
+      wrote(originalText);
       setValue(originalText);
       setSaveState("idle");
       requestAnimationFrame(syncScroll);
@@ -196,9 +246,38 @@ export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: F
     }
   };
 
+  // Settle a conflict for the buffer: write it over what is on disk, the one
+  // unguarded write, because the user asked for it knowing the file changed.
+  // The buffer is left alone, so what is typed meanwhile stays and is saved.
+  const keepMine = async () => {
+    const text = valueRef.current;
+    setResolving(true);
+    setSaveState("saving");
+    try {
+      await write(text);
+      wrote(text);
+      conflictRef.current = false;
+      setConflict(false);
+      if (valueRef.current === text) setSaveState("idle");
+      else scheduleSave();
+    } catch {
+      setSaveState("error");
+    } finally {
+      setResolving(false);
+    }
+  };
+
+  // Settle a conflict for the disk: give the buffer up and load the file again.
+  const reload = () => {
+    cancelTimer();
+    discardedRef.current = true;
+    onReload();
+  };
+
   const onChange = (next: string) => {
     setValue(next);
-    scheduleSave();
+    // A conflicted buffer keeps what is typed; it is saved once a side is picked.
+    if (!conflictRef.current) scheduleSave();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -273,6 +352,7 @@ export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: F
               <span>Deleted by the agent. Edits here re-create the file.</span>
             </div>
           )}
+          {conflict && <ConflictBanner busy={resolving} onReload={reload} onKeepMine={keepMine} />}
           {file.status === "A" && value === originalText && (
             <div className="fp-banner flex-center add">
               <Icon name="plus" size={12} />
@@ -326,7 +406,12 @@ export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: F
           <>
             <span className="fp-meta-dot">·</span>
             <span>{lines.length} lines</span>
-            {saveState === "saving" ? (
+            {conflict && !resolving ? (
+              <>
+                <span className="fp-meta-dot">·</span>
+                <span className="fp-meta-failed">Not saved</span>
+              </>
+            ) : saveState === "saving" ? (
               <>
                 <span className="fp-meta-dot">·</span>
                 <span className="fp-meta-edited">Saving…</span>
@@ -350,7 +435,7 @@ export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: F
           </>
         )}
         <span className="fp-meta-grow"></span>
-        {!diffView && editedFromAgent && (
+        {!diffView && editedFromAgent && !conflict && (
           <button
             className="fp-meta-btn iflex-center"
             title="Discard edits, restore the agent's version"

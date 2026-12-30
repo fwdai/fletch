@@ -46,6 +46,11 @@ export interface CheckoutImage {
   data: string;
 }
 
+/** How a write of a checkout file ended. `changed`: it was guarded by the
+ *  text the writer last saw, the file no longer reads as that, and nothing
+ *  was written. */
+export type WriteOutcome = "written" | "changed";
+
 /** A checkout file's contents plus the metadata the File-panel editor
  *  needs. `chg_add` / `chg_mod` are 1-indexed line numbers the agent
  *  added / modified (drives the change gutter). */

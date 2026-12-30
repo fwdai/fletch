@@ -24,7 +24,7 @@ use fletch_core::commands::files::{
 
 pub use fletch_core::commands::files::{
     agent_repo_checkout, expand_tilde, primary_repo, primary_repo_checkout, repo_branch,
-    CheckoutFile, CheckoutFileContents, DiffBaseMode, DirListing,
+    CheckoutFile, CheckoutFileContents, DiffBaseMode, DirListing, WriteOutcome,
 };
 
 /// List the agent's checkout files (tracked + untracked), each tagged with
@@ -106,14 +106,24 @@ pub async fn get_file_diff(
 }
 
 /// Overwrite a checkout file with new contents (the editor's Save / Revert).
+/// With `expected` — the text the editor last saw in the file — nothing is
+/// written unless the file still reads as that, and the answer says which.
 #[tauri::command]
 pub async fn write_checkout_file(
     supervisor: State<'_, Arc<Supervisor>>,
     agent_id: String,
     path: String,
     contents: String,
-) -> Result<()> {
-    write_checkout_file_impl(&supervisor, &agent_id, &path, &contents).await
+    expected: Option<String>,
+) -> Result<WriteOutcome> {
+    write_checkout_file_impl(
+        &supervisor,
+        &agent_id,
+        &path,
+        &contents,
+        expected.as_deref(),
+    )
+    .await
 }
 
 /// Rename/move a checkout path (file or directory). Refuses to clobber an

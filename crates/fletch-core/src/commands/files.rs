@@ -823,22 +823,61 @@ pub async fn resolve_new_path(checkout: &Path, rel: &str) -> Result<PathBuf> {
     Ok(abs)
 }
 
+/// How a write of the editor's ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WriteOutcome {
+    Written,
+    /// Nothing was written: the file no longer holds what the writer last saw
+    /// there (`expected`), so writing would undo someone else's change.
+    Changed,
+}
+
+/// Whether the file at `abs` reads as `expected`: the text an editor was
+/// shown for it — its bytes as (lossy) UTF-8, or nothing for a file that is
+/// not there. A file past the editor's size limit never does, and is not read
+/// to find out.
+async fn reads_as(exec: &crate::exec::Executor, abs: &Path, expected: &str) -> Result<bool> {
+    let Some(meta) = exec.stat_async(abs).await?.filter(|m| m.is_file) else {
+        return Ok(expected.is_empty());
+    };
+    if meta.len > MAX_FILE_BYTES {
+        return Ok(false);
+    }
+    let bytes = exec.read_async(abs).await?;
+    Ok(String::from_utf8_lossy(&bytes) == expected)
+}
+
 /// Overwrite a checkout file with new contents (the editor's Save / Revert).
+///
+/// With `expected` the write is guarded: it happens only if the file still
+/// reads as that text (see [`reads_as`]), and answers [`WriteOutcome::Changed`]
+/// otherwise. The agent, and git, write these files too; an editor that saves
+/// its whole buffer would undo their change without this. The check and the
+/// write are one step here rather than a read and a write from the editor, so
+/// the window between them is this function's, not a round trip's. It is not
+/// a lock: a writer that lands between the two lines still loses.
 pub async fn write_checkout_file_impl(
     supervisor: &Supervisor,
     agent_id: &str,
     path: &str,
     contents: &str,
-) -> Result<()> {
+    expected: Option<&str>,
+) -> Result<WriteOutcome> {
     let (checkout, _base, path, _held_path) =
         checkout_scope_for_path(supervisor, agent_id, path).await?;
     let abs = safe_join(&checkout, &path)?;
     let exec = crate::exec::for_path(&checkout);
+    if let Some(expected) = expected {
+        if !reads_as(&exec, &abs, expected).await? {
+            return Ok(WriteOutcome::Changed);
+        }
+    }
     if let Some(dir) = abs.parent() {
         exec.create_dir_all_async(dir).await?;
     }
     exec.write_async(&abs, contents.as_bytes()).await?;
-    Ok(())
+    Ok(WriteOutcome::Written)
 }
 
 /// Rename/move a checkout path (file or directory). Refuses to clobber an
@@ -1459,5 +1498,67 @@ mod preview_image_tests {
     fn other_bytes_are_no_image() {
         assert_eq!(preview_image("bin", b"\0\x01\x02"), None);
         assert_eq!(preview_image("svg", b"not markup"), None);
+    }
+}
+
+#[cfg(test)]
+mod guarded_write_tests {
+    use super::{reads_as, MAX_FILE_BYTES};
+
+    /// Whether `name` in a fresh directory, written with `on_disk` (or left
+    /// absent), reads as `expected`.
+    async fn check(on_disk: Option<&[u8]>, expected: &str) -> bool {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.ts");
+        if let Some(bytes) = on_disk {
+            std::fs::write(&path, bytes).unwrap();
+        }
+        let exec = crate::exec::for_path(tmp.path());
+        reads_as(&exec, &path, expected).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_file_reads_as_its_own_text_and_no_other() {
+        assert!(check(Some(b"one\n"), "one\n").await);
+        assert!(!check(Some(b"one\ntwo\n"), "one\n").await);
+        assert!(
+            !check(Some(b"one"), "one\n").await,
+            "a trailing newline counts"
+        );
+    }
+
+    /// The editor shows nothing for a file that is not there, and a save into
+    /// one re-creates it; a file that went missing under real text is a change.
+    #[tokio::test]
+    async fn a_missing_file_reads_as_nothing() {
+        assert!(check(None, "").await);
+        assert!(!check(None, "one\n").await);
+        assert!(!check(Some(b"one\n"), "").await);
+    }
+
+    /// The editor was shown the lossy text, so that is what it expects back.
+    #[tokio::test]
+    async fn compares_the_text_the_editor_was_shown() {
+        let invalid = [b'a', 0xff, b'b'];
+        let shown = String::from_utf8_lossy(&invalid).into_owned();
+        assert!(check(Some(&invalid), &shown).await);
+        assert!(!check(Some(&invalid), "ab").await);
+    }
+
+    #[tokio::test]
+    async fn a_file_past_the_editors_limit_never_matches() {
+        let big = vec![b'x'; MAX_FILE_BYTES as usize + 1];
+        let text = String::from_utf8(big.clone()).unwrap();
+        assert!(!check(Some(&big), &text).await);
+    }
+
+    #[tokio::test]
+    async fn a_directory_in_the_files_place_reads_as_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.ts");
+        std::fs::create_dir(&path).unwrap();
+        let exec = crate::exec::for_path(tmp.path());
+        assert!(reads_as(&exec, &path, "").await.unwrap());
+        assert!(!reads_as(&exec, &path, "one\n").await.unwrap());
     }
 }
