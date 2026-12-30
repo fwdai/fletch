@@ -221,6 +221,23 @@ pub async fn login(data_dir: &Path, id: &str) -> Result<(), String> {
         // could not run says so on stderr rather than replacing it.
         Err(e) => eprintln!("{id}: the host could not re-probe it: {e}"),
     }
+    // The host is told the login ended, however it ended: it reads the
+    // provider's login for itself and starts the workspaces that waited on
+    // this sign-in, with the messages they hold.
+    let ended = json!({ "id": id, "completed": status.success() });
+    match admin::call(data_dir, "provider_login_ended", ended).await {
+        Ok(answer) => {
+            if let Some(line) = resumed_line(id, answer["resumed"].as_u64().unwrap_or(0)) {
+                println!("{line}");
+            }
+        }
+        // A host still running an older build has no such op: nothing is
+        // lost, each waiting workspace starts on its next message or retry.
+        Err(e) => eprintln!(
+            "{id}: the host was not told the login ended ({e}); a workspace waiting \
+             on it starts on its next message"
+        ),
+    }
     if !status.success() {
         // The vendor CLI has already said what went wrong, on this terminal.
         // Exit with its code so a script that wrapped this sees it.
@@ -235,6 +252,20 @@ fn outcome_line(id: &str, row: Option<&ProviderRow>) -> String {
     match row {
         Some(row) => format!("{id}: {}", state_line(row)),
         None => format!("{id}: the host has no login probe for it"),
+    }
+}
+
+/// What `provider login` says of the workspaces its sign-in set going, or
+/// nothing when none waited on it.
+fn resumed_line(id: &str, resumed: u64) -> Option<String> {
+    match resumed {
+        0 => None,
+        1 => Some(format!(
+            "{id}: started 1 workspace that waited on this sign-in"
+        )),
+        n => Some(format!(
+            "{id}: started {n} workspaces that waited on this sign-in"
+        )),
     }
 }
 
@@ -382,6 +413,21 @@ mod tests {
             detail: None,
             login_command: agent::login_command(id).map(|args| format!("{id} {}", args.join(" "))),
         }
+    }
+
+    /// A login that set workspaces going says so; one nothing waited on adds
+    /// no line to what the vendor's command and the probe already printed.
+    #[test]
+    fn a_login_says_which_waiting_workspaces_it_started() {
+        assert_eq!(resumed_line("claude", 0), None);
+        assert_eq!(
+            resumed_line("claude", 1).as_deref(),
+            Some("claude: started 1 workspace that waited on this sign-in")
+        );
+        assert_eq!(
+            resumed_line("codex", 3).as_deref(),
+            Some("codex: started 3 workspaces that waited on this sign-in")
+        );
     }
 
     /// The four states an operator can be in, and the one thing to do about

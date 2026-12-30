@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ProviderAccount, ProviderAuthStatus } from "@/api/types/providers";
 import type { HostProvider } from "@/remote/types";
 import type { EnvironmentEntry } from "@/store/environments";
-import { signedOutAccount as signedOutOn } from "./signedOutAccount";
+import { launchWaitsForSignIn, signedOutAccount as signedOutOn } from "./signedOutAccount";
 
 const THIS_MAC: EnvironmentEntry = {
   id: "local",
@@ -93,35 +93,29 @@ describe("signedOutAccount", () => {
     expect(signedOutAccount("claude", undefined, "signed_out")).toEqual({ label: "Claude Code" });
   });
 
-  it("warns about a login the vendor refused while its probe still reads signed in", () => {
-    const accounts = [account("default"), account("work", "signed_in", true)];
-    const refused = (status: "signed_out" | "ok" | "stale") => ({
-      work: {
-        limits: null,
-        refresh: { status, at: 1, next_allowed_at: null, failures: 0 },
-      },
-    });
-    const on = (limits: ReturnType<typeof refused>) =>
-      signedOutOn(THIS_MAC, "claude", { accounts, auth: "signed_in", limits });
-    expect(on(refused("signed_out"))).toEqual({
-      accountId: "work",
-      label: "Claude Code account work",
-    });
-    // A later read that went through clears it; one that says nothing about
-    // the login never raised it.
-    expect(on(refused("ok"))).toBeNull();
-    expect(on(refused("stale"))).toBeNull();
+  it("warns about a revoked login once its probe says so", () => {
+    // The host marks a login the vendor revoked, and the probe reads the
+    // mark: that, not the usage read that met the refusal, raises the warning.
+    const accounts = [account("default"), account("work", "signed_out", true)];
+    expect(signedOutAccount("claude", accounts, "signed_in")?.accountId).toBe("work");
   });
 
-  it("reads another account's refusal as nothing about the one in use", () => {
-    const accounts = [account("default", "signed_in", true), account("work")];
-    const limits = {
-      work: {
-        limits: null,
-        refresh: { status: "signed_out" as const, at: 1, next_allowed_at: null, failures: 0 },
+  it("does not take a usage read with no login for a launch without one", () => {
+    // A default account that launches on a key in the shell: signed in to the
+    // probe and to the launch, with no stored login for the usage read to ask
+    // with. That read coming back signed out says nothing about the launch.
+    const accounts = [account("default", "signed_in", true)];
+    const logins = {
+      accounts,
+      auth: "signed_in" as const,
+      limits: {
+        default: {
+          limits: null,
+          refresh: { status: "signed_out" as const, at: 1, next_allowed_at: null, failures: 0 },
+        },
       },
     };
-    expect(signedOutOn(THIS_MAC, "claude", { accounts, auth: "signed_in", limits })).toBeNull();
+    expect(signedOutOn(THIS_MAC, "claude", logins)).toBeNull();
   });
 
   it("goes by a paired host's own answer, never by this Mac's logins", () => {
@@ -158,5 +152,18 @@ describe("signedOutAccount", () => {
     expect(signedOutOn(studio("signed_out"), "claude", local, "work")).toEqual({
       label: "Claude Code",
     });
+  });
+});
+
+describe("launchWaitsForSignIn", () => {
+  it("is the account providers, whose login the host reads before a launch", () => {
+    expect(launchWaitsForSignIn("claude")).toBe(true);
+    expect(launchWaitsForSignIn("codex")).toBe(true);
+  });
+
+  it("is no provider whose agent is started whatever its probe says", () => {
+    for (const provider of ["opencode", "pi", "cursor", "antigravity"]) {
+      expect(launchWaitsForSignIn(provider)).toBe(false);
+    }
   });
 });

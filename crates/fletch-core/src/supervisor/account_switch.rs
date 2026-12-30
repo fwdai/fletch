@@ -319,8 +319,10 @@ impl Supervisor {
     /// and rests, for its next message to start. Any other is revived
     /// (`revive_and_flush`): one holding a message is launched and handed it,
     /// and one whose process is still up on the refused login is relaunched
-    /// on the new one, with the turn that login gave up on owed again
-    /// (`revive`). A message the user stopped stays held through all of it.
+    /// on the new one (`revive`). The turn a login gave up on mid-session is
+    /// such a held message (`report_login_failure`), whether its process is
+    /// still up, has exited since, or belonged to an earlier run of the app.
+    /// A message the user stopped stays held through all of it.
     ///
     /// Left alone: a workspace resting in any other failure or on another
     /// account, and a workflow run's step agent, whose retries are its

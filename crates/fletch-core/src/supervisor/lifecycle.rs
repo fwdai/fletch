@@ -1424,10 +1424,10 @@ impl Supervisor {
 
     /// Make `agent`, the process `launch` brought up, its agent's: kept,
     /// the launch settled `Idle`, and whatever was held for it on its way.
-    /// The one place a held message meets a process that has just come up,
-    /// so the one place a stop made meanwhile holds it back
-    /// (`drain_message_queue`): whoever asked for the launch delivers
-    /// nothing after it.
+    /// The one place a held message meets a process that has just come up:
+    /// whoever asked for the launch delivers nothing after it. A stop made
+    /// meanwhile holds the message back here, and at every later look at the
+    /// queue (`drain_message_queue`).
     fn keep_process(
         self: &Arc<Self>,
         ctx: &Arc<EngineCtx>,
@@ -1768,9 +1768,10 @@ impl Supervisor {
     /// that took a launch. One with a process is left as it is, unless the
     /// process rests on a login the API refused (`report_login_failure`): it
     /// can't take a new token, so it is relaunched on its session for one,
-    /// with the turn that login gave up on owed again. That relaunch reads
-    /// the login before it stops anything, so while the account is still
-    /// signed out it fails and the process stays.
+    /// and the launch delivers the turn that login gave up on with whatever
+    /// else is held. That relaunch reads the login before it stops anything,
+    /// so while the account is still signed out it fails and the process
+    /// stays.
     pub(super) async fn revive(
         self: &Arc<Self>,
         ctx: &Arc<EngineCtx>,
@@ -1781,7 +1782,6 @@ impl Supervisor {
             if !self.rests_on_sign_in(agent_id, &record) {
                 return Ok(Revived::AlreadyUp);
             }
-            self.owe_turn_again(agent_id);
             self.relaunch_with_resume(ctx, agent_id).await?;
             return Ok(Revived::Launched);
         }
@@ -2095,8 +2095,7 @@ impl Supervisor {
         // brought the agent back delivered the follow-ups queued during that
         // turn as its process came up, unless the user stopped (A2-A), and
         // closed a turn that had none coming (`keep_process`). Nothing is
-        // delivered again here: the stop was read there, once, and a second
-        // look would find it gone and send what it held back.
+        // delivered again here: the launch owns what was held for it.
         Ok(())
     }
 
@@ -2310,9 +2309,15 @@ fn spawn_managed_agent(
             }
             limit => limit,
         };
+        // The turn the login gave up on, read while it is still the last one
+        // delivered.
+        let gave_up = login == super::login_refresh::LoginVerdict::GaveUp;
+        let refused = gave_up
+            .then(|| login_sup.delivered_turn(&login_agent))
+            .flatten();
         on_event(event);
-        if login == super::login_refresh::LoginVerdict::GaveUp {
-            login_sup.report_login_failure(&limits_ctx, &login_agent);
+        if gave_up {
+            login_sup.report_login_failure(&limits_ctx, &login_agent, refused);
         }
     };
     Agent::spawn_managed(spec, on_event, make_exit_handler(sup, ctx, agent_id, gen))
@@ -2493,7 +2498,7 @@ pub(super) fn fail_spawn(sup: &Supervisor, ctx: &Arc<EngineCtx>, launch: &Launch
     }
 }
 
-fn apply_exit_if_current(
+pub(super) fn apply_exit_if_current(
     sup: &Supervisor,
     ctx: &Arc<EngineCtx>,
     agent_id: &str,

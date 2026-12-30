@@ -15,7 +15,9 @@ impl WorkspaceManager {
     /// Persist one queued follow-up for the workspace's current session, at the
     /// next enqueue seq. Best-effort no-op (`Ok`) when the workspace has no
     /// session yet — a follow-up is only ever queued behind a live turn, which
-    /// implies a session, so that case is defensive.
+    /// implies a session, so that case is defensive. One row per message: a
+    /// message held again while its earlier row is still there (a delivery's
+    /// cleanup racing the turn's own end) keeps that row.
     pub fn enqueue_pending_message(
         &self,
         workspace_id: &str,
@@ -28,6 +30,15 @@ impl WorkspaceManager {
         let attachments_json = serde_json::to_string(&msg.attachments)
             .map_err(|e| Error::Other(format!("serialize attachments: {e}")))?;
         let tx = conn.unchecked_transaction()?;
+        let stored: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pending_messages
+                            WHERE session_id = ?1 AND turn_id = ?2)",
+            [&sid, &msg.turn_id],
+            |r| r.get(0),
+        )?;
+        if stored {
+            return Ok(());
+        }
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM pending_messages WHERE session_id = ?1",
             [&sid],

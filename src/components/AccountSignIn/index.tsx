@@ -1,5 +1,4 @@
 import { type ReactNode, useCallback, useState } from "react";
-import { DEFAULT_ACCOUNT_ID } from "@/api/types/providers";
 import { ProviderLoginTerminal } from "@/components/SettingsScreen/ProviderLogin";
 import {
   closeLogin,
@@ -7,13 +6,13 @@ import {
   loginKey,
 } from "@/components/SettingsScreen/ProviderLogin/loginSessions";
 import { Button } from "@/components/ui/Button";
-import { PROVIDER_DETAIL, supportsAccounts } from "@/data/providerDetail";
+import { PROVIDER_DETAIL } from "@/data/providerDetail";
 import { type ProviderId, providerLabel } from "@/data/providers";
 import { useAppStore } from "@/store";
 import { hostSignInFix, useHostEntry } from "@/store/capabilities";
 
 export type { LocalLogins, SignedOutAccount } from "./signedOutAccount";
-export { signedOutAccount } from "./signedOutAccount";
+export { launchWaitsForSignIn, signedOutAccount } from "./signedOutAccount";
 export { useSignedOutAccount } from "./useSignedOutAccount";
 
 interface Props {
@@ -36,6 +35,11 @@ interface Props {
  *  surface that can be stopped by a missing login (a workspace that could not
  *  start, the new-workspace composer).
  *
+ *  The terminal belongs to the login the user asked for: it shows only while
+ *  the notice is still about that provider and account. A notice that moves
+ *  to another one (the draft's provider changed, the account list arrived)
+ *  is back to offering its Sign in, and starts nothing by itself.
+ *
  *  A login is this Mac's to make only for this Mac's agents: a paired host's
  *  gets no button, and the host's own way to sign the provider in instead
  *  (`hostSignInFix`). A provider whose CLI has no sign-in command is sent to
@@ -44,29 +48,25 @@ export function SignInNotice({ provider, accountId, title, detail, actions, plac
   const env = useHostEntry();
   const remote = env.kind === "remote";
   const refreshProviderAuth = useAppStore((s) => s.refreshProviderAuth);
-  const refreshProviderLimits = useAppStore((s) => s.refreshProviderLimits);
   const openSettingsScreen = useAppStore((s) => s.openSettingsScreen);
-  const [open, setOpen] = useState(false);
   const key = loginKey(provider, accountId);
+  // The login whose terminal the user opened, by its key.
+  const [opened, setOpened] = useState<string | null>(null);
+  const open = opened === key;
   const command = PROVIDER_DETAIL[provider as ProviderId]?.login;
 
   const start = async () => {
     // A flow that ended earlier (here or in Settings) is not this sign-in:
     // forget it, so the terminal runs the command rather than replaying it.
     if (getLoginExit(key)) await closeLogin(key);
-    setOpen(true);
+    setOpened(key);
   };
   // Re-probed on both endings: a user who closes the terminal after finishing
-  // in the browser gets the same refresh as a clean exit. The vendor is asked
-  // again too, since its refusal of the old login is one of the things a
-  // warning goes by (`signedOutAccount`).
+  // in the browser gets the same refresh as a clean exit.
   const close = useCallback(() => {
-    setOpen(false);
+    setOpened(null);
     void refreshProviderAuth();
-    if (supportsAccounts(provider)) {
-      void refreshProviderLimits(provider, accountId ?? DEFAULT_ACCOUNT_ID).catch(() => {});
-    }
-  }, [refreshProviderAuth, refreshProviderLimits, provider, accountId]);
+  }, [refreshProviderAuth]);
   const finished = useCallback(() => {
     void closeLogin(key);
     close();

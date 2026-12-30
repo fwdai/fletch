@@ -217,11 +217,10 @@ export const createProvidersSlice: SliceCreator<ProvidersSlice> = (set, get, { a
             [provider]: { ...s.providerLimits[provider], [account]: row },
           },
         }));
-        // The vendor refused this account's login while the list still shows
-        // it signed in: re-list, for the surfaces that go by the list alone.
-        // The probe behind the list reads what is stored and may still say
-        // signed in, so the composer's warning reads this row as well
-        // (`signedOutAccount`).
+        // The read found no login to ask with while the list still shows the
+        // account signed in: re-list. A login the vendor revoked is marked
+        // so by the host as this read meets it, and the probe behind the list
+        // then says signed out, for every surface that goes by the list.
         const listed = get().providerAccounts[provider]?.find((a) => a.id === account);
         if (row.refresh?.status === "signed_out" && listed && listed.status !== "signed_out") {
           await get().refreshProviderAccounts();

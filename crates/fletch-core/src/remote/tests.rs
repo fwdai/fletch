@@ -1007,9 +1007,10 @@ fn never_exposed_ops_are_not_dispatchable() {
         "open_provider_login",
         "probe_provider_auth",
         "probe_provider_versions",
-        // The headless host's two, on its 0600 admin socket only.
+        // The headless host's own, on its 0600 admin socket only.
         "provider_status",
         "provider_login_command",
+        "provider_login_ended",
         // The cloud provider connection: the token lives in this machine's
         // secret store, and connecting is this machine's own act.
         "cloud_providers",

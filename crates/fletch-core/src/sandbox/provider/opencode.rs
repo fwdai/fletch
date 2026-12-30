@@ -203,11 +203,8 @@ mod tests {
         assert_eq!(credential.env, key);
         assert!(credential.files.is_empty());
 
-        assert_eq!(
-            credential_from(home, td.path(), Vec::new())
-                .unwrap_err()
-                .to_string(),
-            crate::error::Error::Other(NO_AUTH_MSG.into()).to_string()
-        );
+        let refused = credential_from(home, td.path(), Vec::new()).unwrap_err();
+        assert!(refused.owes_sign_in(), "{refused}");
+        assert!(refused.to_string().ends_with(NO_AUTH_MSG), "{refused}");
     }
 }

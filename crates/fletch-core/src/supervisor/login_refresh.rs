@@ -61,12 +61,6 @@ pub(super) struct Logins {
     last_turn: HashMap<String, PendingMsg>,
     /// Tokens resolved ahead of a launch (`prefetch_login`).
     pub(super) prefetched: HashMap<String, Prefetched>,
-    /// The turn each agent's login gave up on (`LoginVerdict::GaveUp`): the
-    /// message was handed over and the API refused it, so it is in no queue.
-    /// Held for the sign-in that makes the login good again, which sends it
-    /// once more (`owe_turn_again`); dropped by the next turn delivered,
-    /// since the user has moved on or sent it again themselves.
-    owed: HashMap<String, PendingMsg>,
     /// How many sign-ins each account has seen land (`note_sign_in`), by
     /// provider and managed account id (`None` for the default).
     sign_ins: HashMap<(String, Option<String>), u64>,
@@ -437,7 +431,6 @@ impl Supervisor {
         logins.retrying.remove(agent_id);
         logins.last_turn.remove(agent_id);
         logins.prefetched.remove(agent_id);
-        logins.owed.remove(agent_id);
         logins.limited.remove(agent_id);
         logins.moved.remove(agent_id);
     }
@@ -598,22 +591,17 @@ impl Supervisor {
         .then_some(expiry)
     }
 
-    /// Record the turn just delivered, for a login retry to resend. A turn
-    /// the login gave up on before it is no longer owed (`Logins::owed`).
+    /// Record the turn just delivered, for a login retry to resend.
     pub(super) fn remember_turn(&self, agent_id: &str, msg: &PendingMsg) {
-        let mut logins = self.logins.lock();
-        logins.owed.remove(agent_id);
-        logins.last_turn.insert(agent_id.to_string(), msg.clone());
+        self.logins
+            .lock()
+            .last_turn
+            .insert(agent_id.to_string(), msg.clone());
     }
 
-    /// Put the turn `agent_id`'s login gave up on back at the head of its
-    /// queue, for the launch on a login that is good again to deliver. A
-    /// no-op when none is owed.
-    pub(super) fn owe_turn_again(&self, agent_id: &str) {
-        let owed = self.logins.lock().owed.remove(agent_id);
-        if let Some(msg) = owed {
-            self.message_queue.lock().requeue_front(agent_id, msg);
-        }
+    /// The turn last delivered to `agent_id` (`remember_turn`).
+    pub(super) fn delivered_turn(&self, agent_id: &str) -> Option<PendingMsg> {
+        self.logins.lock().last_turn.get(agent_id).cloned()
     }
 
     /// Read a managed claude event for a login rejection. Must run *before*
@@ -626,10 +614,12 @@ impl Supervisor {
     ///
     /// The budget is one retry per attempt, not per agent: giving up clears
     /// it, so a send after signing in again gets its own refresh and
-    /// relaunch. Giving up also keeps the turn it gave up on
-    /// (`Logins::owed`): the sign-in relaunches the process, which is still
-    /// running on the dead token, and sends that turn once more
-    /// (`Supervisor::sign_in_ended`).
+    /// relaunch. The turn it gave up on is held again once it has closed
+    /// (`report_login_failure`).
+    ///
+    /// A turn put back for a login is held the way one never delivered is
+    /// (`hold_again`): stored, so it outlives the process and the app, and
+    /// whatever brings the session back on a good login delivers it.
     pub(super) fn observe_login(&self, agent_id: &str, event: &Value) -> LoginVerdict {
         if event.get("type").and_then(Value::as_str) != Some("result") {
             return LoginVerdict::Fine;
@@ -652,9 +642,6 @@ impl Supervisor {
             let mut logins = self.logins.lock();
             if !logins.retrying.insert(agent_id.to_string()) {
                 logins.retrying.remove(agent_id);
-                if let Some(msg) = logins.last_turn.get(agent_id).cloned() {
-                    logins.owed.insert(agent_id.to_string(), msg);
-                }
                 return LoginVerdict::GaveUp;
             }
             logins.rejected.insert(agent_id.to_string(), expiry);
@@ -665,7 +652,7 @@ impl Supervisor {
             "claude login rejected mid-session; refreshing and resending once"
         );
         if let Some(msg) = retry {
-            self.message_queue.lock().requeue_front(agent_id, msg);
+            self.hold_again(agent_id, msg);
         }
         self.respawn_pending.lock().insert(agent_id.to_string());
         LoginVerdict::Retrying
@@ -784,7 +771,7 @@ impl Supervisor {
                 "the turn hit a usage limit on the login it started on; resending it once under the active account"
             );
             if let Some(msg) = retry {
-                self.message_queue.lock().requeue_front(agent_id, msg);
+                self.hold_again(agent_id, msg);
             }
             self.respawn_pending.lock().insert(agent_id.to_string());
             return LoginVerdict::Retrying;
@@ -838,7 +825,7 @@ impl Supervisor {
             "the turn hit a usage limit; resending it once under the active account"
         );
         if let Some(msg) = retry {
-            self.message_queue.lock().requeue_front(agent_id, msg);
+            self.hold_again(agent_id, msg);
         }
         self.respawn_pending.lock().insert(agent_id.to_string());
         emit_workspace_changed(ctx.sink.as_ref());
@@ -847,8 +834,22 @@ impl Supervisor {
 
     /// Surface a login that failed its retry, once the turn has closed: a
     /// sign-in owed, with the process left up on its dead token for the
-    /// sign-in to relaunch.
-    pub(super) fn report_login_failure(&self, ctx: &Arc<EngineCtx>, agent_id: &str) {
+    /// sign-in to relaunch. `refused` is the turn that login gave up on. It
+    /// was handed over and the API refused it, so it is held again, as a
+    /// message a launch refused for its login is: whatever brings the session
+    /// back on a good login delivers it (`Supervisor::sign_in_ended`, Try
+    /// again), with or without the process this one leaves up. Held only
+    /// now, after the turn's end has drained the queue: put back before it,
+    /// the turn would go straight out again on the same dead token.
+    pub(super) fn report_login_failure(
+        &self,
+        ctx: &Arc<EngineCtx>,
+        agent_id: &str,
+        refused: Option<PendingMsg>,
+    ) {
+        if let Some(msg) = refused {
+            self.hold_again(agent_id, msg);
+        }
         self.set_status(
             ctx,
             agent_id,

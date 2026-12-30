@@ -223,6 +223,24 @@ async fn a_launch_takes_the_token_resolved_ahead_of_it() {
     assert!(!sup.logins.lock().prefetched.contains_key("a1"));
 }
 
+/// Only the account providers' logins are read before a launch. Any other
+/// provider's is not the host's to judge from its probe (a key in the shell,
+/// a model that needs none), so its launch goes ahead and its CLI has the
+/// last word. The composer's promise to hold a first message for a sign-in
+/// follows this (`launchWaitsForSignIn` in the app).
+#[tokio::test]
+async fn a_provider_without_accounts_is_launched_without_reading_its_login() {
+    let sup = test_supervisor();
+    for provider in ["opencode", "pi", "cursor"] {
+        let mut record = crate::supervisor::tests::record_with_status("a1", AgentStatus::Idle);
+        record.provider = provider.into();
+        assert!(
+            matches!(sup.launch_login("a1", &record).await, Ok(None)),
+            "{provider}"
+        );
+    }
+}
+
 /// A token kept for one account never signs in a launch stamped with
 /// another: the switch resolves its target's token before it restamps, and a
 /// revive racing it must resolve its own.
@@ -311,13 +329,11 @@ fn teardown_forgets_everything_kept_about_the_login() {
     sup.logins.lock().retrying.insert("a1".into());
     sup.remember_turn("a1", &msg());
     sup.logins.lock().limited.insert("a1".into());
-    sup.logins.lock().owed.insert("a1".into(), msg());
     sup.mark_moved("a1");
     sup.forget_logins("a1");
     let logins = sup.logins.lock();
     assert!(logins.rejected.is_empty() && logins.retrying.is_empty());
     assert!(logins.last_turn.is_empty() && logins.prefetched.is_empty());
-    assert!(logins.owed.is_empty());
     assert!(logins.limited.is_empty() && logins.moved.is_empty());
 }
 

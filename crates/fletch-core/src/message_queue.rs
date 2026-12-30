@@ -96,6 +96,8 @@ pub fn decide_delivery(
 #[derive(Default)]
 pub struct MessageQueue {
     by_agent: HashMap<String, VecDeque<PendingMsg>>,
+    /// Agents whose queued messages the user stopped ([`Self::park`]).
+    parked: HashSet<String>,
 }
 
 impl MessageQueue {
@@ -118,6 +120,27 @@ impl MessageQueue {
             .entry(agent_id.to_string())
             .or_default()
             .push_front(msg);
+    }
+
+    /// Hold what is queued for an agent until the user sends again: they
+    /// stopped it, and a stop never sends on its own. Kept on the queue, not
+    /// on whoever read the stop, so every later boundary that would deliver
+    /// (a turn's end, a process coming up, a second recovery of the same
+    /// session) finds the messages still held. Nothing to hold, nothing kept.
+    pub fn park(&mut self, agent_id: &str) {
+        if !self.is_empty(agent_id) {
+            self.parked.insert(agent_id.to_string());
+        }
+    }
+
+    /// The user sent again: what [`Self::park`] held goes out with it.
+    pub fn unpark(&mut self, agent_id: &str) {
+        self.parked.remove(agent_id);
+    }
+
+    /// Whether the agent's queued messages wait for the user's next send.
+    pub fn is_parked(&self, agent_id: &str) -> bool {
+        self.parked.contains(agent_id) && !self.is_empty(agent_id)
     }
 
     pub fn is_empty(&self, agent_id: &str) -> bool {
@@ -144,6 +167,7 @@ impl MessageQueue {
     /// Remove and return all queued messages for an agent, coalesced into a
     /// single [`PendingMsg`]. `None` if nothing was queued.
     pub fn drain_coalesced(&mut self, agent_id: &str) -> Option<PendingMsg> {
+        self.parked.remove(agent_id);
         let q = self.by_agent.get_mut(agent_id)?;
         if q.is_empty() {
             return None;
@@ -154,6 +178,7 @@ impl MessageQueue {
 
     /// Drop every queued message for an agent (teardown / archive).
     pub fn clear(&mut self, agent_id: &str) {
+        self.parked.remove(agent_id);
         self.by_agent.remove(agent_id);
     }
 }
@@ -306,6 +331,29 @@ mod tests {
         q.requeue_front("a", msg("t-coalesced", "first\n\nsecond", &[]));
         let out = q.drain_coalesced("a").unwrap();
         assert_eq!(out.text, "first\n\nsecond\n\nqueued after the failed flush");
+    }
+
+    /// A stop holds what is queued, across any number of looks at it, until
+    /// the messages go out; then it is spent, for messages queued later.
+    #[test]
+    fn parked_messages_stay_held_until_they_go_out() {
+        let mut q = MessageQueue::new();
+        q.park("a");
+        assert!(!q.is_parked("a"), "nothing queued, nothing to hold");
+
+        q.enqueue("a", msg("t1", "stopped", &[]));
+        q.park("a");
+        assert!(q.is_parked("a"));
+        q.requeue_front("a", msg("t0", "put back", &[]));
+        assert!(q.is_parked("a"), "still the stopped queue");
+
+        q.unpark("a");
+        assert!(!q.is_parked("a"));
+
+        q.park("a");
+        q.drain_coalesced("a").unwrap();
+        q.enqueue("a", msg("t2", "sent later", &[]));
+        assert!(!q.is_parked("a"), "the stop was for what went out");
     }
 
     #[test]

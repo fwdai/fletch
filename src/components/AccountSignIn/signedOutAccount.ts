@@ -1,5 +1,4 @@
 import {
-  type AccountLimits,
   DEFAULT_ACCOUNT_ID,
   type ProviderAccount,
   type ProviderAuthStatus,
@@ -19,16 +18,22 @@ export interface SignedOutAccount {
   label: string;
 }
 
-/** This Mac's own reading of its logins: the listed accounts of a provider,
- *  its one probe, and what the vendor last answered each account's usage
- *  read with. Says nothing about any other machine. */
+/** This Mac's own reading of its logins: the listed accounts of a provider
+ *  and its one probe. Says nothing about any other machine. */
 export interface LocalLogins {
   accounts: ProviderAccount[] | undefined;
   auth: ProviderAuthStatus | undefined;
-  /** By account id. The probe only looks at what is stored, so a login the
-   *  vendor has since refused still probes as signed in; the usage read is
-   *  the one place that refusal shows before a launch meets it. */
-  limits?: Record<string, AccountLimits>;
+}
+
+/** Whether this Mac reads `provider`'s login before it launches an agent,
+ *  and so holds a first message for the sign-in instead of handing it to a
+ *  CLI that cannot sign in. Only the account providers: any other provider's
+ *  probe is not the last word on its launch (a key in the shell, a model that
+ *  needs none), so its agent is started and its CLI says what is missing.
+ *  Mirrors the launch gate in the engine's `supervisor::login_refresh`
+ *  (`read_launch_login`). */
+export function launchWaitsForSignIn(provider: string): boolean {
+  return supportsAccounts(provider);
 }
 
 /** The account a workspace of `provider` started on `env` would run under,
@@ -41,11 +46,15 @@ export interface LocalLogins {
  *  Which machine decides which facts count, as in the composer's
  *  availability rule. This Mac: `local`, by account, `picked` if the
  *  workspace names one, else the active account in Settings; a provider
- *  without accounts answers for its one login. An account is signed out when
- *  its probe says so, or when the vendor refused its login at the last usage
- *  read, until a later read succeeds (`useSignedOutAccount` asks again). A paired host: its own
- *  `host_providers` answer and nothing else. It reports one login per
- *  provider, so no account is named, and this Mac's logins have no say. */
+ *  without accounts answers for its one login. The probe is the one fact
+ *  read, because it is the one the launch reads: a warning then means the
+ *  launch will hold the message, and no warning means it will not. A usage
+ *  read that came back signed out is not that fact. It asks with the
+ *  account's stored login only, and an account that launches on a key in the
+ *  shell has none. A login the vendor did revoke is marked so by the host
+ *  and probes as signed out. A paired host: its own `host_providers` answer
+ *  and nothing else. It reports one login per provider, so no account is
+ *  named, and this Mac's logins have no say. */
 export function signedOutAccount(
   env: EnvironmentEntry,
   provider: string,
@@ -56,15 +65,13 @@ export function signedOutAccount(
     const row = env.providers?.find((p) => p.id === provider);
     return row?.auth === "signed_out" ? { label: providerLabel(provider) } : null;
   }
-  const { accounts, auth, limits } = local;
+  const { accounts, auth } = local;
   if (!supportsAccounts(provider) || !accounts?.length) {
     return auth === "signed_out" ? { label: providerLabel(provider) } : null;
   }
   const id = picked ? listedAccountId(accounts, picked) : activeAccountId(accounts);
   const account = accounts.find((a) => a.id === id);
-  if (!account) return null;
-  const refused = limits?.[account.id]?.refresh?.status === "signed_out";
-  if (account.status !== "signed_out" && !refused) return null;
+  if (account?.status !== "signed_out") return null;
   const managed = account.managed && account.id !== DEFAULT_ACCOUNT_ID;
   return managed
     ? {

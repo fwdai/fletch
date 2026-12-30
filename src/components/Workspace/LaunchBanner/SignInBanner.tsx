@@ -8,8 +8,9 @@ import { ResumeButton } from "./ResumeButton";
  *  login. Nothing crashed, and a restart alone changes nothing: the way on is
  *  the sign-in, offered here. Once it lands the host starts the agent and
  *  delivers what the user sent it meanwhile, so no click is owed after it.
- *  Try again is for a login made elsewhere (the terminal, the host's own
- *  Settings), which the host cannot see happen. */
+ *  The same holds on a paired host for the sign-in its notice names
+ *  (`fletch-host provider login`, or that Mac's own Settings). Try again is
+ *  for a login the host cannot see happen: the vendor's CLI run by hand. */
 export function SignInBanner({ agent }: { agent: AgentRecord }) {
   const accountId =
     agent.account && agent.account !== DEFAULT_ACCOUNT_ID ? agent.account : undefined;

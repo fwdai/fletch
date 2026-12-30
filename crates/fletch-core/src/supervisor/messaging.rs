@@ -154,6 +154,9 @@ impl Supervisor {
             text: text.to_string(),
             attachments: attachments.to_vec(),
         };
+        // Whatever an earlier stop holds back goes out with this message, or
+        // at the boundary this one waits for: sending again is the release.
+        self.message_queue.lock().unpark(agent_id);
 
         // Announce the message to every client before delivering it. The one
         // that sent it already shows an optimistic bubble and dedupes on
@@ -306,11 +309,12 @@ impl Supervisor {
     /// `Spawning` status event tells the frontend what's happening and the
     /// flushed turn tells it when the agent picked the message up.
     ///
-    /// The queue has one owner at each step, and each reads the user's stop
-    /// once: a launch delivers what is held as its process comes up
+    /// A launch delivers what is held as its process comes up
     /// (`keep_process`), and only a revive that found the process already
     /// there drains for itself. A stop made while the session comes back
-    /// therefore holds the message, whoever brought it back.
+    /// holds the message whoever brought it back, and however many did: the
+    /// first to read the stop parks the queue (`drain_message_queue`), and
+    /// the rest find it parked.
     ///
     /// Safe to fire more than once (a user sending twice in a row): `revive`
     /// serializes on `agent_lifecycle` and no-ops once the agent is live, and
@@ -489,6 +493,20 @@ impl Supervisor {
             tracing::warn!(error = %e, agent_id, "persist queued follow-up failed");
         }
         queue.enqueue(agent_id, msg);
+    }
+
+    /// Hold a message that was delivered and has to go out again (the login
+    /// its turn ran on was refused, or its quota spent), at the head of the
+    /// queue and in the durable mirror like any held message: the session may
+    /// come back on a good login long after this process, or this run of the
+    /// app, is gone. Its row is written after whatever is already stored, so
+    /// across a restart it follows messages queued before it.
+    pub(super) fn hold_again(&self, agent_id: &str, msg: PendingMsg) {
+        let mut queue = self.message_queue.lock();
+        if let Err(e) = self.workspace.enqueue_pending_message(agent_id, &msg) {
+            tracing::warn!(error = %e, agent_id, "persist a message held again failed");
+        }
+        queue.requeue_front(agent_id, msg);
     }
 
     /// Reload queued follow-ups persisted by a previous run into the live
@@ -786,7 +804,11 @@ fn names_granted_folder(record: &AgentRecord, attachments: &[String]) -> bool {
 ///    `drain_pending_respawn`, before its spawned task clears it.
 /// 2. A user stop converges on this same Idle (the dying process emits its
 ///    result), so when the interrupt flag is set we clear it and keep the queue
-///    intact (A2-A: stop never auto-sends).
+///    intact (A2-A: stop never auto-sends). The stop then stays with the
+///    messages it held (`MessageQueue::park`): this is not the only boundary
+///    that would deliver them (a process coming up, a second recovery of the
+///    same session), and each of those finds them parked until the user
+///    sends again (`route_user_message`).
 ///
 /// Spawns the flush because `transition_active` holds only `&Supervisor`, and
 /// the delivery needs an owned `Arc` (recovered from the engine ctx, like
@@ -796,12 +818,19 @@ pub(super) fn drain_message_queue(sup: &Supervisor, ctx: &Arc<EngineCtx>, agent_
         return;
     }
     if sup.interrupted.lock().remove(agent_id) {
+        sup.message_queue.lock().park(agent_id);
         // Stopped while a message was held for a process still coming up: its
         // turn is not coming either.
         sup.settle_turn(ctx, agent_id);
         return;
     }
-    let held = !sup.message_queue.lock().is_empty(agent_id);
+    let (held, parked) = {
+        let queue = sup.message_queue.lock();
+        (!queue.is_empty(agent_id), queue.is_parked(agent_id))
+    };
+    if parked {
+        return;
+    }
     // Nothing held and no turn open: the common turn end, with nothing to do.
     if !held && sup.turn_since(agent_id).is_none() {
         return;

@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentRecord } from "@/api";
 import { render } from "@/test/render";
+import { draftDetail } from "../DraftSignInNotice";
 import { LaunchBanner } from ".";
 
 const agent = (over: Partial<AgentRecord> = {}): AgentRecord => ({
@@ -55,5 +56,16 @@ describe("LaunchBanner", () => {
   it("treats a host too old to name the kind as a failure of the process", () => {
     const { container } = render(<LaunchBanner agent={agent({ last_error: "boom" })} />);
     expect(container.textContent).toContain("Agent stopped unexpectedly");
+  });
+});
+
+describe("draftDetail", () => {
+  it("promises a held message only where the host holds one for the sign-in", () => {
+    expect(draftDetail("claude")).toContain("You can still send");
+    expect(draftDetail("codex")).toContain("You can still send");
+    for (const provider of ["opencode", "cursor"]) {
+      expect(draftDetail(provider)).toContain("Sign in before you send");
+      expect(draftDetail(provider)).not.toContain("once you sign in");
+    }
   });
 });
