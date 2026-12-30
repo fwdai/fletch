@@ -601,15 +601,28 @@ impl Supervisor {
         .then_some(expiry)
     }
 
-    /// Record the turn just delivered, for a login retry to resend.
-    pub(super) fn remember_turn(&self, agent_id: &str, msg: &PendingMsg) {
+    /// Record the turn being handed to `agent_id`, for a login retry to
+    /// resend, and return the one recorded before it. Called ahead of the
+    /// hand-off (`deliver_as_turn`), so no answer to the attempt can be read
+    /// against an earlier one.
+    pub(super) fn remember_turn(&self, agent_id: &str, msg: &PendingMsg) -> Option<PendingMsg> {
         self.logins
             .lock()
             .last_turn
-            .insert(agent_id.to_string(), msg.clone());
+            .insert(agent_id.to_string(), msg.clone())
     }
 
-    /// The turn last delivered to `agent_id` (`remember_turn`).
+    /// Take back a `remember_turn` whose hand-off failed: `previous` is what
+    /// it returned, the turn the agent was last actually given.
+    pub(super) fn restore_turn(&self, agent_id: &str, previous: Option<PendingMsg>) {
+        let mut logins = self.logins.lock();
+        match previous {
+            Some(turn) => logins.last_turn.insert(agent_id.to_string(), turn),
+            None => logins.last_turn.remove(agent_id),
+        };
+    }
+
+    /// The turn last handed to `agent_id` (`remember_turn`).
     pub(super) fn delivered_turn(&self, agent_id: &str) -> Option<PendingMsg> {
         self.logins.lock().last_turn.get(agent_id).cloned()
     }

@@ -2917,6 +2917,36 @@ fn mark_user_turn_started_is_idempotent() {
     assert_eq!(wm.read_history_turns(&ws_id).unwrap()[0].started_at, first);
 }
 
+/// A turn handed to the agent again after its first attempt ended (the login
+/// it ran on was refused) is open again: the new attempt's start, and its
+/// own end and outcome when it closes, not the failed attempt's.
+#[test]
+fn a_turn_started_again_after_its_attempt_ended_is_open_again() {
+    let db = test_db();
+    let (ws_id, wm) = make_workspace_with_session(&db);
+    wm.insert_user_turn(&ws_id, "turn-1", "hello", &[]).unwrap();
+    let turn = || wm.read_history_turns(&ws_id).unwrap().remove(0);
+    wm.mark_user_turn_started("turn-1", 1000).unwrap();
+    wm.mark_user_turn_ended(&ws_id, TurnOutcome::Failed)
+        .unwrap()
+        .expect("the first attempt closed");
+    assert_eq!(turn().outcome.as_deref(), Some("failed"));
+
+    wm.mark_user_turn_started("turn-1", 5000).unwrap();
+    let reopened = turn();
+    assert_eq!(reopened.started_at, Some(5000));
+    assert_eq!(reopened.ended_at, None);
+    assert_eq!(reopened.outcome, None);
+
+    let closed = wm
+        .mark_user_turn_ended(&ws_id, TurnOutcome::Completed)
+        .unwrap()
+        .expect("the second attempt has an open row to close");
+    let done = turn();
+    assert_eq!(done.outcome.as_deref(), Some("completed"));
+    assert_eq!(closed.duration_ms, done.ended_at.unwrap() - 5000);
+}
+
 #[test]
 fn a_provider_run_adds_up_on_the_latest_turn_that_ran() {
     let db = test_db();
