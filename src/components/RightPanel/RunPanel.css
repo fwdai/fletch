@@ -197,17 +197,6 @@
   color: var(--fg-2);
   border-bottom: 1px solid var(--bd-soft);
 }
-.run-hint-link {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font: inherit;
-  cursor: pointer;
-}
-.run-hint-link:hover {
-  text-decoration: underline;
-}
 
 /* xterm output owns its own scrolling; force the viewport to scroll within
    the flex slot (matches the .term-panel rule in shared/terminal.css). */

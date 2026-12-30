@@ -1,6 +1,4 @@
-import { useEffect } from "react";
 import type { AgentRecord } from "@/api";
-import { useEngine } from "@/api/engine";
 import { Icon, type IconName } from "@/components/Icon";
 import { useAppStore } from "@/store";
 import { useGate } from "@/store/capabilities";
@@ -20,7 +18,7 @@ interface Tab {
   live?: boolean;
 }
 
-/** Right rail: tabs for Preview / Code / Terminal (each feature-flagged in
+/** Right rail: tabs for Code / Preview / Terminal (each feature-flagged in
  *  settings). The Code tab unifies the list of the agent's changes, each with
  *  its diff, with the file explorer/editor, and carries git beneath them. */
 export function RightPanel({ agent }: { agent: AgentRecord }) {
@@ -42,63 +40,30 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
   const runGate = useGate("runScripts");
   const shellGate = useGate("sideShell");
 
-  // What the store holds of the app comes from events, and from the Preview
-  // panel once it has been open. After a reload neither has happened, and "not
-  // heard of" is not "not running": ask the host once, so an app already up
-  // shows on its tab and opens the panel as any other would. `applyRunState`
-  // orders the answer against events that arrive meanwhile.
-  const { api } = useEngine();
-  const applyRunState = useAppStore((s) => s.applyRunState);
-  const previewOffered = features.preview && !runGate;
-  const runKnown = useAppStore((s) => s.runs[agent.id] !== undefined);
-  useEffect(() => {
-    if (!previewOffered || runKnown) return;
-    const id = agent.id;
-    api
-      .runState(id)
-      .then((snapshot) => applyRunState(id, snapshot))
-      // Unknown stays unknown: the panel opens as if nothing ran.
-      .catch(() => {});
-  }, [agent.id, previewOffered, runKnown, api, applyRunState]);
-
-  // Preview first: what the work did comes before how it was done.
   const tabs: Tab[] = [
-    previewOffered && { id: "run", label: "Preview", icon: "play", live: runActive },
     features.code && { id: "code", label: "Code", icon: "code", count: gitFiles },
+    features.preview && !runGate && { id: "run", label: "Preview", icon: "play", live: runActive },
     features.terminal && !shellGate && { id: "term", label: "Terminal", icon: "terminal" },
   ].filter(Boolean) as Tab[];
-  // Whether Preview has anything to show yet: the app is starting or up, or
-  // ran and stopped (its output, or why it failed, is still there).
-  const previewHasRun = useAppStore((s) => (s.runs[agent.id]?.phase ?? "idle") !== "idle");
 
   // The store remembers the tab per agent, so switching back to an agent lands
   // on the tab it was on — and ⌘1–⌘4 can pick one from anywhere. A remembered
   // tab may no longer be offered: its feature was switched off, or the host
-  // cannot run it. With nothing remembered (or nothing still offered), the
-  // panel opens on Preview once there is something in it, and until then on
-  // the tab after it rather than on an empty one.
+  // cannot run it. Fall back to the first tab rather than an empty body.
   // "git" is not a tab of its own: it is the Code tab with git unfolded.
   const savedTab = useAppStore((s) => s.rightPanelTabs[agent.id]);
   const setRightPanelTab = useAppStore((s) => s.setRightPanelTab);
   const selectTab = (id: TabId) => setRightPanelTab(agent.id, id);
   const gitOpen = savedTab === "git";
   const wanted = gitOpen ? "code" : savedTab;
-  const opening = previewHasRun ? tabs[0] : (tabs.find((t) => t.id !== "run") ?? tabs[0]);
-  const shown = wanted && tabs.some((t) => t.id === wanted) ? wanted : (opening?.id ?? "code");
-  // The opening tab follows the app only while nobody has touched the panel:
-  // working in a tab, or clicking it, is choosing it. Otherwise the app coming
-  // up would take the panel from under an open file.
-  const chosen = savedTab !== undefined && shown === wanted;
-  const choose = () => {
-    if (!chosen) selectTab(shown);
-  };
+  const shown = wanted && tabs.some((t) => t.id === wanted) ? wanted : (tabs[0]?.id ?? "code");
 
   if (tabs.length === 0) {
     return (
       <div className="empty-msg" style={{ margin: "auto" }}>
         <div className="et">No side panels enabled</div>
         <div>
-          Turn on Preview, Code, or Terminal in{" "}
+          Turn on Code, Preview, or Terminal in{" "}
           <span style={{ color: "var(--accent)" }}>Settings</span>.
         </div>
       </div>
@@ -113,9 +78,8 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
             <button
               key={t.id}
               className={`r-tab iflex-center text-sm ${shown === t.id ? "active" : ""}`}
-              // A click on the tab already shown leaves what is unfolded in it,
-              // and still counts as choosing it.
-              onClick={() => (shown !== t.id ? selectTab(t.id) : choose())}
+              // A click on the tab already shown leaves what is unfolded in it.
+              onClick={() => shown !== t.id && selectTab(t.id)}
             >
               <Icon name={t.icon} />
               {t.label}
@@ -125,13 +89,7 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
           ))}
         </div>
       </div>
-      <div
-        className="right-body"
-        onPointerDownCapture={choose}
-        onClickCapture={choose}
-        onKeyDownCapture={choose}
-        onWheelCapture={choose}
-      >
+      <div className="right-body">
         {shown === "code" && (
           <CodePanel
             agent={agent}

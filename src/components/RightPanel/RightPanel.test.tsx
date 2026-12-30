@@ -5,14 +5,6 @@
 // and the title bar's git popover ask for — not a tab of its own.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
-// The panel asks the host for the app's state when the store has none.
-const { runState } = vi.hoisted(() => ({ runState: vi.fn() }));
-vi.mock("@/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/api")>();
-  return { ...actual, api: { ...actual.api, runState } };
-});
-
 import type { AgentRecord, GitState, PrState } from "@/api";
 import { useAppStore } from "@/store";
 import { LOCAL_ENVIRONMENT_ID } from "@/store/environments";
@@ -75,8 +67,6 @@ const git: GitState = {
 };
 
 beforeEach(() => {
-  // The host has not answered about the app, unless a test says what it says.
-  runState.mockReset().mockReturnValue(new Promise(() => {}));
   // The Code panel remembers its mode per machine.
   localStorage.clear();
   useAppStore.setState(useAppStore.getInitialState(), true);
@@ -92,14 +82,12 @@ const twoRepos: AgentRecord = {
 };
 
 const tabs = () => screen.getAllByRole("button").filter((b) => b.className.includes("r-tab"));
-const tab = (label: string) =>
-  tabs().find((t) => t.textContent?.startsWith(label)) as HTMLButtonElement;
 const dock = () => screen.getByRole("button", { name: /^Show git details/ });
 
 describe("RightPanel · git inside the Code tab", () => {
   it("has no Git tab, and counts the changed files on Code", () => {
     render(<RightPanel agent={agent} />);
-    expect(tabs().map((t) => t.textContent)).toEqual(["Preview", "Code1"]);
+    expect(tabs().map((t) => t.textContent)).toEqual(["Code1", "Preview"]);
   });
 
   it("folds git to one line and the next action under the code", () => {
@@ -117,7 +105,7 @@ describe("RightPanel · git inside the Code tab", () => {
     expect(useAppStore.getState().rightPanelTabs.a1).toBe("git");
     expect(screen.getByText("feat/dock")).toBeTruthy();
     expect(screen.queryByText("the changes")).toBeNull();
-    expect(tab("Code").className).toContain("active");
+    expect(tabs()[0].className).toContain("active");
 
     fireEvent.click(screen.getByRole("button", { name: "Hide git details" }));
     expect(useAppStore.getState().rightPanelTabs.a1).toBe("code");
@@ -134,7 +122,7 @@ describe("RightPanel · git inside the Code tab", () => {
   it("leaves git unfolded on a click of the tab already shown", () => {
     useAppStore.getState().setRightPanelTab("a1", "git");
     render(<RightPanel agent={agent} />);
-    fireEvent.click(tab("Code"));
+    fireEvent.click(tabs()[0]);
     expect(useAppStore.getState().rightPanelTabs.a1).toBe("git");
   });
 
@@ -197,7 +185,7 @@ describe("RightPanel · git inside the Code tab", () => {
       gitStates: { a1: { ...git, files: [] }, [checkoutKey("a1", "api")]: git },
     });
     render(<RightPanel agent={twoRepos} />);
-    expect(tabs().map((t) => t.textContent)).toEqual(["Preview", "Code1"]);
+    expect(tabs().map((t) => t.textContent)).toEqual(["Code1", "Preview"]);
   });
 
   it("keeps [ and ] from a diff left open in folded git", () => {
@@ -298,87 +286,21 @@ describe("RightPanel · git actions wait for the editor's last write", () => {
   });
 });
 
-describe("RightPanel · Preview comes first", () => {
+describe("RightPanel · the Run tab is called Preview, and is there by default", () => {
   const names = () => tabs().map((t) => t.textContent?.replace(/\d+$/, ""));
-  const active = () => tabs().find((t) => t.className.includes("active"))?.textContent;
-  const running: AppState["runs"][string] = {
-    phase: "running",
-    last_error: null,
-    port: 5173,
-    guest_port: null,
-    ports: [],
-    revision: null,
-  };
 
-  it("lists Preview before Code", () => {
+  it("lists Preview after Code, and opens on Code as before", () => {
     render(<RightPanel agent={agent} />);
-    expect(names()).toEqual(["Preview", "Code"]);
-  });
-
-  it("opens on Code while there is nothing in Preview yet", () => {
-    render(<RightPanel agent={agent} />);
-    expect(active()).toContain("Code");
+    expect(names()).toEqual(["Code", "Preview"]);
+    expect(tabs()[0].className).toContain("active");
     expect(screen.getByText("the changes")).toBeTruthy();
   });
 
-  it("opens on Preview once the app is starting, up, or has run", () => {
-    useAppStore.setState({ runs: { a1: running } });
+  it("shows the project's app when its tab is picked", () => {
     render(<RightPanel agent={agent} />);
-    expect(active()).toContain("Preview");
+    fireEvent.click(tabs()[1]);
     expect(screen.getByText("the preview")).toBeTruthy();
-  });
-
-  it("moves to Preview when the app starts, for someone who never picked a tab", () => {
-    render(<RightPanel agent={agent} />);
-    expect(active()).toContain("Code");
-    act(() => useAppStore.setState({ runs: { a1: running } }));
-    expect(active()).toContain("Preview");
-  });
-
-  it("leaves a file open in the editor where it is when the app comes up", () => {
-    render(<RightPanel agent={agent} />);
-    // Never a click on a tab: straight into the code, and a file.
-    fireEvent.click(screen.getByRole("tab", { name: "Explore" }));
-    fireEvent.click(screen.getByText("the files"));
-    expect(screen.getByText("editing a.ts")).toBeTruthy();
-
-    act(() => useAppStore.setState({ runs: { a1: running } }));
-    expect(active()).toContain("Code");
-    expect(screen.getByText("editing a.ts")).toBeTruthy();
-  });
-
-  it.each([
-    ["a press", (el: Element) => fireEvent.pointerDown(el)],
-    ["a key", (el: Element) => fireEvent.keyDown(el, { key: "j" })],
-    ["a scroll", (el: Element) => fireEvent.wheel(el)],
-  ])("counts %s in the panel as choosing the tab it is on", (_what, touch) => {
-    render(<RightPanel agent={agent} />);
-    touch(screen.getByText("the changes"));
-    expect(useAppStore.getState().rightPanelTabs.a1).toBe("code");
-    act(() => useAppStore.setState({ runs: { a1: running } }));
-    expect(active()).toContain("Code");
-  });
-
-  it("counts a click on the tab already shown as choosing it", () => {
-    render(<RightPanel agent={agent} />);
-    fireEvent.click(tab("Code"));
-    act(() => useAppStore.setState({ runs: { a1: running } }));
-    expect(active()).toContain("Code");
-  });
-
-  it("keeps git unfolded through touching the panel", () => {
-    render(<RightPanel agent={agent} />);
-    fireEvent.click(dock());
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Hide git details" }));
-    expect(useAppStore.getState().rightPanelTabs.a1).toBe("git");
-  });
-
-  it("stays on the tab someone picked, whatever the app does", () => {
-    render(<RightPanel agent={agent} />);
-    fireEvent.click(tab("Preview"));
-    fireEvent.click(tab("Code"));
-    act(() => useAppStore.setState({ runs: { a1: running } }));
-    expect(active()).toContain("Code");
+    expect(useAppStore.getState().rightPanelTabs.a1).toBe("run");
   });
 
   it("has no Preview tab when it is switched off", () => {
@@ -387,93 +309,5 @@ describe("RightPanel · Preview comes first", () => {
     });
     render(<RightPanel agent={agent} />);
     expect(names()).toEqual(["Code"]);
-  });
-});
-
-describe("RightPanel · an app the store has not heard of", () => {
-  const active = () => tabs().find((t) => t.className.includes("active"))?.textContent;
-  /** What the host says of the app, as `run_state` answers. */
-  const snapshot = (phase: "idle" | "running" | "stopped") => ({
-    phase,
-    last_error: null,
-    port: phase === "running" ? 5173 : null,
-    guest_port: null,
-    ports: [],
-    revision: 4,
-    log: [],
-    log_seq: 0,
-  });
-  const settle = () => act(async () => {});
-
-  it("asks the host once, and opens on Preview when the app is already up", async () => {
-    runState.mockResolvedValue(snapshot("running"));
-    render(<RightPanel agent={agent} />);
-    expect(active()).toContain("Code");
-    await settle();
-    expect(runState).toHaveBeenCalledTimes(1);
-    expect(runState).toHaveBeenCalledWith("a1");
-    expect(active()).toContain("Preview");
-    expect(tab("Preview").querySelector(".r-tab-live-dot")).toBeTruthy();
-  });
-
-  it("stays on Code when the host says nothing is running", async () => {
-    runState.mockResolvedValue(snapshot("idle"));
-    render(<RightPanel agent={agent} />);
-    await settle();
-    expect(active()).toContain("Code");
-    // It knows now, and does not ask again.
-    expect(runState).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps a tab chosen while the host was being asked", async () => {
-    let answer = (_: ReturnType<typeof snapshot>) => {};
-    runState.mockReturnValue(
-      new Promise((resolve) => {
-        answer = resolve;
-      }),
-    );
-    render(<RightPanel agent={agent} />);
-    fireEvent.click(tab("Code"));
-    await act(async () => answer(snapshot("running")));
-    expect(active()).toContain("Code");
-    expect(tab("Preview").querySelector(".r-tab-live-dot")).toBeTruthy();
-  });
-
-  it("does not ask about an app it already knows of", async () => {
-    useAppStore.setState({ runs: { a1: { ...snapshot("stopped"), revision: 2 } } });
-    render(<RightPanel agent={agent} />);
-    await settle();
-    expect(runState).not.toHaveBeenCalled();
-  });
-
-  it("does not ask when there is no Preview to show it in", async () => {
-    useAppStore.setState({
-      features: { ...useAppStore.getState().features, preview: false },
-    });
-    render(<RightPanel agent={agent} />);
-    await settle();
-    expect(runState).not.toHaveBeenCalled();
-  });
-
-  it("opens as if nothing ran when the host cannot be asked", async () => {
-    runState.mockRejectedValue(new Error("offline"));
-    render(<RightPanel agent={agent} />);
-    await settle();
-    expect(active()).toContain("Code");
-  });
-
-  it("does not let a late answer undo what an event has since said", async () => {
-    let answer = (_: ReturnType<typeof snapshot>) => {};
-    runState.mockReturnValue(
-      new Promise((resolve) => {
-        answer = resolve;
-      }),
-    );
-    render(<RightPanel agent={agent} />);
-    // The app started after the question was asked: a newer revision.
-    act(() => useAppStore.getState().applyRunState("a1", { ...snapshot("running"), revision: 9 }));
-    await act(async () => answer({ ...snapshot("idle"), revision: 3 }));
-    expect(useAppStore.getState().runs.a1.phase).toBe("running");
-    expect(active()).toContain("Preview");
   });
 });

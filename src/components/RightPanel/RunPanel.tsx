@@ -44,11 +44,6 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [rows, setRows] = useState<SetupRow[]>([]);
   const [ecosystem, setEcosystem] = useState<string | null>(null);
-  // What the rows above were last detected for (`detectionKey`): until that
-  // is the checkout as it is now, an empty table says nothing yet.
-  const [detectedFor, setDetectedFor] = useState<string | null>(null);
-  // Likewise the agent the two settings layers were last loaded for.
-  const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const termRef = useRef<Terminal | null>(null);
 
   // Load the project's run settings (the base every agent inherits) and this
@@ -58,42 +53,29 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
     if (!agent.project_id) {
       setProjectValues({});
       setOverrides({});
-      setSettingsFor(agent.id);
       return;
     }
-    const project = loadRunOverrides(api, agent.project_id).then((loaded) => {
+    loadRunOverrides(api, agent.project_id).then((loaded) => {
       if (cancelled) return;
       setProjectValues(loaded);
     });
-    const own = loadRunOverrides(api, agent.project_id, agent.id).then((loaded) => {
+    loadRunOverrides(api, agent.project_id, agent.id).then((loaded) => {
       if (cancelled) return;
       setOverrides(loaded);
     });
-    // Settings that could not be read leave the layers unknown, and the
-    // panel says nothing about what there is to run.
-    Promise.all([project, own]).then(
-      () => {
-        if (!cancelled) setSettingsFor(agent.id);
-      },
-      () => {},
-    );
     return () => {
       cancelled = true;
     };
   }, [agent.project_id, agent.id, api]);
 
   const isActive = phase === "setup" || phase === "running";
-  // A detection is of one agent's checkout in one state of its VM: a stopped
-  // VM's checkout cannot be read, so what was found then (nothing, usually)
-  // says nothing about it once the VM is up.
-  const detectionKey = `${agent.id}\n${boxPhase ?? ""}`;
 
   // Detect the run config for this agent's checkout. Re-runs on agent
-  // switch, when a run starts or stops, and when its VM changes state: a VM
-  // workspace's checkout can't be read while its VM is stopped (the backend
-  // answers with the last detection, or nothing), and a start, or an agent's
-  // turn, wakes the VM. The highest-confidence ecosystem fills the table; an
-  // empty result means nothing was recognized (no-op fallback).
+  // switch, and when a run starts or stops: a VM workspace's checkout can't
+  // be read while its VM is stopped (the backend answers with the last
+  // detection, or nothing), and a start wakes the VM. The
+  // highest-confidence ecosystem fills the table; an empty result means
+  // nothing was recognized (no-op fallback).
   // biome-ignore lint/correctness/useExhaustiveDependencies: isActive is the intended re-run trigger, not an unused dep
   useEffect(() => {
     let cancelled = false;
@@ -104,21 +86,17 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
         const primary = configs[0];
         setEcosystem(primary?.ecosystem ?? null);
         setRows(toSetupRows(primary?.rows ?? []));
-        setDetectedFor(detectionKey);
       })
       .catch((err) => {
         if (cancelled) return;
         console.error("detectRunConfig failed", err);
         setRows([]);
         setEcosystem(null);
-        // A detection that failed found out nothing, which is not the same
-        // as finding nothing to run.
-        setDetectedFor(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [agent.id, isActive, detectionKey, api]);
+  }, [agent.id, isActive, api]);
 
   // Mount a read-only xterm terminal and stream run output into it.
   // Rehydrate the snapshot on mount/agent-switch so the panel preserves logs
@@ -287,16 +265,6 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
   // A stopped VM's checkout can't be read, so an empty detection there says
   // nothing about the repo — say what will fill it instead.
   const vmAsleep = boxPhase === "stopped" && rows.length === 0 && !isActive;
-  // Nothing the project could be started with, once that is known: neither
-  // detected in the checkout nor set for the project or this workspace.
-  const nothingToRun =
-    detectedFor === detectionKey &&
-    settingsFor === agent.id &&
-    phase === "idle" &&
-    !vmAsleep &&
-    devCmd.trim() === "";
-  const repoPath = agent.repos[0]?.repo_path;
-  const openProjectSettings = useAppStore((s) => s.openProjectSettings);
   const vm = inCloud(agent) ? CLOUD_MACHINE.label.toLowerCase() : LINUX_VM.label;
 
   return (
@@ -345,20 +313,6 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
       {vmAsleep && (
         <div className="run-hint text-sm">
           The {vm} is stopped — Start wakes it and detects the run command.
-        </div>
-      )}
-      {nothingToRun && (
-        <div className="run-hint text-sm">
-          Nothing to preview yet: no command that starts this project was found.{" "}
-          {repoPath && (
-            <button
-              type="button"
-              className="run-hint-link"
-              onClick={() => openProjectSettings(repoPath, "run")}
-            >
-              Set one in project settings
-            </button>
-          )}
         </div>
       )}
 
