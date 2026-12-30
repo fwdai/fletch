@@ -108,3 +108,55 @@ describe("RunPanel · nothing to preview", () => {
     expect(screen.queryByText(HINT)).toBeNull();
   });
 });
+
+describe("RunPanel · what was detected only counts for the checkout as it could be read", () => {
+  const asleep = () =>
+    useAppStore.setState({
+      boxStates: { a1: { agent_id: "a1", phase: "stopped", reason: null } },
+    } as never);
+  const awake = () =>
+    act(() =>
+      useAppStore.setState({
+        boxStates: { a1: { agent_id: "a1", phase: "running", reason: null } },
+      } as never),
+    );
+
+  it("looks again when the VM wakes, and finds the command it could not read before", async () => {
+    asleep();
+    await open();
+    // Stopped: the VM's own hint, not a claim about the project.
+    expect(screen.queryByText(HINT)).toBeNull();
+    expect(screen.getByText(/is stopped/)).toBeTruthy();
+    expect(api.detectRunConfig).toHaveBeenCalledTimes(1);
+
+    api.detectRunConfig.mockResolvedValue([node]);
+    awake();
+    // Not before the fresh detection has answered, and not after.
+    expect(screen.queryByText(HINT)).toBeNull();
+    await settle();
+    expect(api.detectRunConfig).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(HINT)).toBeNull();
+  });
+
+  it("says nothing to preview once the woken VM has been read and has nothing", async () => {
+    asleep();
+    await open();
+    awake();
+    expect(screen.queryByText(HINT)).toBeNull();
+    await settle();
+    expect(screen.getByText(HINT)).toBeTruthy();
+  });
+
+  it("says nothing when the detection itself failed", async () => {
+    api.detectRunConfig.mockRejectedValue(new Error("unreadable"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await open();
+    expect(screen.queryByText(HINT)).toBeNull();
+  });
+
+  it("says nothing when the run settings could not be read", async () => {
+    api.getProjectSettings.mockRejectedValue(new Error("db locked"));
+    await open();
+    expect(screen.queryByText(HINT)).toBeNull();
+  });
+});

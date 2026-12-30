@@ -1,4 +1,6 @@
+import { useEffect } from "react";
 import type { AgentRecord } from "@/api";
+import { useEngine } from "@/api/engine";
 import { Icon, type IconName } from "@/components/Icon";
 import { useAppStore } from "@/store";
 import { useGate } from "@/store/capabilities";
@@ -40,9 +42,28 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
   const runGate = useGate("runScripts");
   const shellGate = useGate("sideShell");
 
+  // What the store holds of the app comes from events, and from the Preview
+  // panel once it has been open. After a reload neither has happened, and "not
+  // heard of" is not "not running": ask the host once, so an app already up
+  // shows on its tab and opens the panel as any other would. `applyRunState`
+  // orders the answer against events that arrive meanwhile.
+  const { api } = useEngine();
+  const applyRunState = useAppStore((s) => s.applyRunState);
+  const previewOffered = features.preview && !runGate;
+  const runKnown = useAppStore((s) => s.runs[agent.id] !== undefined);
+  useEffect(() => {
+    if (!previewOffered || runKnown) return;
+    const id = agent.id;
+    api
+      .runState(id)
+      .then((snapshot) => applyRunState(id, snapshot))
+      // Unknown stays unknown: the panel opens as if nothing ran.
+      .catch(() => {});
+  }, [agent.id, previewOffered, runKnown, api, applyRunState]);
+
   // Preview first: what the work did comes before how it was done.
   const tabs: Tab[] = [
-    features.preview && !runGate && { id: "run", label: "Preview", icon: "play", live: runActive },
+    previewOffered && { id: "run", label: "Preview", icon: "play", live: runActive },
     features.code && { id: "code", label: "Code", icon: "code", count: gitFiles },
     features.terminal && !shellGate && { id: "term", label: "Terminal", icon: "terminal" },
   ].filter(Boolean) as Tab[];

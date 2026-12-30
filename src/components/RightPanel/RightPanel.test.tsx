@@ -5,6 +5,14 @@
 // and the title bar's git popover ask for — not a tab of its own.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// The panel asks the host for the app's state when the store has none.
+const { runState } = vi.hoisted(() => ({ runState: vi.fn() }));
+vi.mock("@/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/api")>();
+  return { ...actual, api: { ...actual.api, runState } };
+});
+
 import type { AgentRecord, GitState, PrState } from "@/api";
 import { useAppStore } from "@/store";
 import { LOCAL_ENVIRONMENT_ID } from "@/store/environments";
@@ -67,6 +75,8 @@ const git: GitState = {
 };
 
 beforeEach(() => {
+  // The host has not answered about the app, unless a test says what it says.
+  runState.mockReset().mockReturnValue(new Promise(() => {}));
   // The Code panel remembers its mode per machine.
   localStorage.clear();
   useAppStore.setState(useAppStore.getInitialState(), true);
@@ -377,5 +387,93 @@ describe("RightPanel · Preview comes first", () => {
     });
     render(<RightPanel agent={agent} />);
     expect(names()).toEqual(["Code"]);
+  });
+});
+
+describe("RightPanel · an app the store has not heard of", () => {
+  const active = () => tabs().find((t) => t.className.includes("active"))?.textContent;
+  /** What the host says of the app, as `run_state` answers. */
+  const snapshot = (phase: "idle" | "running" | "stopped") => ({
+    phase,
+    last_error: null,
+    port: phase === "running" ? 5173 : null,
+    guest_port: null,
+    ports: [],
+    revision: 4,
+    log: [],
+    log_seq: 0,
+  });
+  const settle = () => act(async () => {});
+
+  it("asks the host once, and opens on Preview when the app is already up", async () => {
+    runState.mockResolvedValue(snapshot("running"));
+    render(<RightPanel agent={agent} />);
+    expect(active()).toContain("Code");
+    await settle();
+    expect(runState).toHaveBeenCalledTimes(1);
+    expect(runState).toHaveBeenCalledWith("a1");
+    expect(active()).toContain("Preview");
+    expect(tab("Preview").querySelector(".r-tab-live-dot")).toBeTruthy();
+  });
+
+  it("stays on Code when the host says nothing is running", async () => {
+    runState.mockResolvedValue(snapshot("idle"));
+    render(<RightPanel agent={agent} />);
+    await settle();
+    expect(active()).toContain("Code");
+    // It knows now, and does not ask again.
+    expect(runState).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a tab chosen while the host was being asked", async () => {
+    let answer = (_: ReturnType<typeof snapshot>) => {};
+    runState.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    render(<RightPanel agent={agent} />);
+    fireEvent.click(tab("Code"));
+    await act(async () => answer(snapshot("running")));
+    expect(active()).toContain("Code");
+    expect(tab("Preview").querySelector(".r-tab-live-dot")).toBeTruthy();
+  });
+
+  it("does not ask about an app it already knows of", async () => {
+    useAppStore.setState({ runs: { a1: { ...snapshot("stopped"), revision: 2 } } });
+    render(<RightPanel agent={agent} />);
+    await settle();
+    expect(runState).not.toHaveBeenCalled();
+  });
+
+  it("does not ask when there is no Preview to show it in", async () => {
+    useAppStore.setState({
+      features: { ...useAppStore.getState().features, preview: false },
+    });
+    render(<RightPanel agent={agent} />);
+    await settle();
+    expect(runState).not.toHaveBeenCalled();
+  });
+
+  it("opens as if nothing ran when the host cannot be asked", async () => {
+    runState.mockRejectedValue(new Error("offline"));
+    render(<RightPanel agent={agent} />);
+    await settle();
+    expect(active()).toContain("Code");
+  });
+
+  it("does not let a late answer undo what an event has since said", async () => {
+    let answer = (_: ReturnType<typeof snapshot>) => {};
+    runState.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    render(<RightPanel agent={agent} />);
+    // The app started after the question was asked: a newer revision.
+    act(() => useAppStore.getState().applyRunState("a1", { ...snapshot("running"), revision: 9 }));
+    await act(async () => answer({ ...snapshot("idle"), revision: 3 }));
+    expect(useAppStore.getState().runs.a1.phase).toBe("running");
+    expect(active()).toContain("Preview");
   });
 });

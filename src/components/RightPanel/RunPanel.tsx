@@ -44,8 +44,8 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [rows, setRows] = useState<SetupRow[]>([]);
   const [ecosystem, setEcosystem] = useState<string | null>(null);
-  // The agent whose checkout the rows above were last detected for: until it
-  // is this one, an empty table says nothing yet.
+  // What the rows above were last detected for (`detectionKey`): until that
+  // is the checkout as it is now, an empty table says nothing yet.
   const [detectedFor, setDetectedFor] = useState<string | null>(null);
   // Likewise the agent the two settings layers were last loaded for.
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
@@ -69,22 +69,31 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
       if (cancelled) return;
       setOverrides(loaded);
     });
-    void Promise.all([project, own]).then(() => {
-      if (!cancelled) setSettingsFor(agent.id);
-    });
+    // Settings that could not be read leave the layers unknown, and the
+    // panel says nothing about what there is to run.
+    Promise.all([project, own]).then(
+      () => {
+        if (!cancelled) setSettingsFor(agent.id);
+      },
+      () => {},
+    );
     return () => {
       cancelled = true;
     };
   }, [agent.project_id, agent.id, api]);
 
   const isActive = phase === "setup" || phase === "running";
+  // A detection is of one agent's checkout in one state of its VM: a stopped
+  // VM's checkout cannot be read, so what was found then (nothing, usually)
+  // says nothing about it once the VM is up.
+  const detectionKey = `${agent.id}\n${boxPhase ?? ""}`;
 
   // Detect the run config for this agent's checkout. Re-runs on agent
-  // switch, and when a run starts or stops: a VM workspace's checkout can't
-  // be read while its VM is stopped (the backend answers with the last
-  // detection, or nothing), and a start wakes the VM. The
-  // highest-confidence ecosystem fills the table; an empty result means
-  // nothing was recognized (no-op fallback).
+  // switch, when a run starts or stops, and when its VM changes state: a VM
+  // workspace's checkout can't be read while its VM is stopped (the backend
+  // answers with the last detection, or nothing), and a start, or an agent's
+  // turn, wakes the VM. The highest-confidence ecosystem fills the table; an
+  // empty result means nothing was recognized (no-op fallback).
   // biome-ignore lint/correctness/useExhaustiveDependencies: isActive is the intended re-run trigger, not an unused dep
   useEffect(() => {
     let cancelled = false;
@@ -95,19 +104,21 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
         const primary = configs[0];
         setEcosystem(primary?.ecosystem ?? null);
         setRows(toSetupRows(primary?.rows ?? []));
-        setDetectedFor(agent.id);
+        setDetectedFor(detectionKey);
       })
       .catch((err) => {
         if (cancelled) return;
         console.error("detectRunConfig failed", err);
         setRows([]);
         setEcosystem(null);
-        setDetectedFor(agent.id);
+        // A detection that failed found out nothing, which is not the same
+        // as finding nothing to run.
+        setDetectedFor(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [agent.id, isActive, api]);
+  }, [agent.id, isActive, detectionKey, api]);
 
   // Mount a read-only xterm terminal and stream run output into it.
   // Rehydrate the snapshot on mount/agent-switch so the panel preserves logs
@@ -279,7 +290,7 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
   // Nothing the project could be started with, once that is known: neither
   // detected in the checkout nor set for the project or this workspace.
   const nothingToRun =
-    detectedFor === agent.id &&
+    detectedFor === detectionKey &&
     settingsFor === agent.id &&
     phase === "idle" &&
     !vmAsleep &&
