@@ -46,7 +46,7 @@ export function FileEditor({
   onReload,
 }: FileEditorProps) {
   const treeSignal = useTreeSignal(agent, path);
-  const { file, value, saveState, conflict, edit, flush, overwrite, discardAndReload } =
+  const { file, value, saveState, conflict, edit, flush, keepMine, replaceWith, discardAndReload } =
     useDiskSync({ agentId: agent.id, path, loaded, diffBase, treeSignal, onReload });
   const originalText = file.text;
   // "code" = editable view; "diff" = read-only unified diff of agent changes;
@@ -122,7 +122,7 @@ export function FileEditor({
     // Restore the agent's version on disk and in the editor. On a failed
     // write the buffer stays: disk still holds the edits, so the editor must
     // keep showing them rather than claim a revert that didn't happen.
-    if (await overwrite(originalText)) requestAnimationFrame(syncScroll);
+    if (await replaceWith(originalText)) requestAnimationFrame(syncScroll);
     else setLastError(`Couldn't revert ${name}: the file could not be written.`);
   };
 
@@ -213,7 +213,7 @@ export function FileEditor({
                 <button
                   className="fp-meta-btn iflex-center"
                   title="Write your version over what is on disk"
-                  onClick={() => void overwrite(value)}
+                  onClick={() => void keepMine()}
                 >
                   Keep mine
                 </button>

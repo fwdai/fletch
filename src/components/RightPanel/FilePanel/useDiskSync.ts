@@ -142,39 +142,72 @@ export function useDiskSync({
     });
   };
 
-  const edit = (next: string) => {
-    buffer.current = next;
-    setValue(next);
-    // A conflicted buffer keeps what is typed; it is saved once a side is picked.
-    if (conflicted.current) return;
+  /** Save a beat after the last keystroke. */
+  const scheduleSave = () => {
     setSaveState("saving");
     cancelTimer();
     timer.current = setTimeout(() => void flush(), AUTOSAVE_MS);
   };
 
-  /** Put `text` on disk whatever is there — the user's explicit choice, as
-   *  Revert and "Keep mine" are. False when the write failed. */
-  const overwrite = (text: string): Promise<boolean> => {
+  const edit = (next: string) => {
+    buffer.current = next;
+    setValue(next);
+    // A conflicted buffer keeps what is typed; it is saved once a side is picked.
+    if (conflicted.current) return;
+    scheduleSave();
+  };
+
+  /** The user's own overwrite of the file: put on disk whatever `text()` is
+   *  once the write's turn comes, unchecked — their explicit choice, where a
+   *  save would stop at a file it has not seen. False when the write failed.
+   *
+   *  What was typed while it ran is never taken back: `settled` is told the
+   *  text written, and the buffer is only ever replaced by the caller that
+   *  finds it as it left it. Edits past the written text are saved the usual
+   *  way. */
+  const writeOver = (text: () => string, settled: (written: string) => void): Promise<boolean> => {
     cancelTimer();
     let ok = false;
     return enqueue(async () => {
-      setSaveState("saving");
+      if (mounted.current) setSaveState("saving");
       try {
         await editorsReleased(target.agentId);
-        await target.api.writeCheckoutFile(target.agentId, target.path, text);
-        disk.current = text;
-        buffer.current = text;
+        const written = text();
+        await target.api.writeCheckoutFile(target.agentId, target.path, written);
+        disk.current = written;
         conflicted.current = false;
+        settled(written);
         if (mounted.current) {
-          setValue(text);
           setConflict(false);
-          setSaveState("idle");
+          if (buffer.current === written) setSaveState("idle");
+          else scheduleSave();
         }
         ok = true;
       } catch {
         if (mounted.current) setSaveState("error");
       }
     }).then(() => ok);
+  };
+
+  /** Resolve a conflict for the buffer: write it over what is on disk. */
+  const keepMine = () =>
+    writeOver(
+      () => buffer.current,
+      () => {},
+    );
+
+  /** Replace the file and the buffer with `text` (Revert). Typing since the
+   *  request is the newer wish: the buffer then stays, and is saved. */
+  const replaceWith = (text: string) => {
+    const asked = buffer.current;
+    return writeOver(
+      () => text,
+      () => {
+        if (buffer.current !== asked) return;
+        buffer.current = text;
+        if (mounted.current) setValue(text);
+      },
+    );
   };
 
   /** Resolve a conflict for the disk: drop the buffer and load the file again. */
@@ -232,7 +265,8 @@ export function useDiskSync({
     conflict,
     edit,
     flush,
-    overwrite,
+    keepMine,
+    replaceWith,
     discardAndReload,
   };
 }

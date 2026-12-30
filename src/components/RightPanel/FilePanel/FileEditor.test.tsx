@@ -254,3 +254,79 @@ describe("FileEditor · the file moving under it", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });
+
+describe("FileEditor · the user's own overwrite", () => {
+  /** Hold the next write open, to type while it is in flight. */
+  function slowWrite() {
+    let land = () => {};
+    writeCheckoutFile.mockImplementationOnce(
+      (_a: string, _p: string, text: string) =>
+        new Promise<void>((resolve) => {
+          land = () => {
+            disk = text;
+            resolve();
+          };
+        }),
+    );
+    return () => land();
+  }
+
+  it("keeps what is typed while Keep mine is writing, and saves it", async () => {
+    open();
+    disk = "theirs\n";
+    type("mine\n");
+    await pass(600);
+    expect(screen.getByRole("alert")).toBeTruthy();
+
+    const land = slowWrite();
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    await pass();
+    type("mine\nand more\n");
+    land();
+    await pass();
+    expect(box().value).toBe("mine\nand more\n");
+    expect(disk).toBe("mine\n");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await pass(600);
+    expect(disk).toBe("mine\nand more\n");
+  });
+
+  it("writes everything typed during the conflict when Keep mine is picked", async () => {
+    open();
+    disk = "theirs\n";
+    type("mine\n");
+    await pass(600);
+    type("mine\nlater\n");
+    await pass(600);
+    expect(written()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    await pass();
+    expect(disk).toBe("mine\nlater\n");
+  });
+
+  it("reverts to the agent's version", async () => {
+    open();
+    type("one\nmine\n");
+    await pass(600);
+    fireEvent.click(screen.getByTitle("Discard edits, restore the agent's version"));
+    await pass();
+    expect(box().value).toBe("one\n");
+    expect(disk).toBe("one\n");
+  });
+
+  it("keeps what is typed while a revert is writing", async () => {
+    open();
+    type("one\nmine\n");
+    await pass(600);
+    const land = slowWrite();
+    fireEvent.click(screen.getByTitle("Discard edits, restore the agent's version"));
+    await pass();
+    type("one\nmine\nstill typing\n");
+    land();
+    await pass();
+    expect(box().value).toBe("one\nmine\nstill typing\n");
+    await pass(600);
+    expect(disk).toBe("one\nmine\nstill typing\n");
+  });
+});
