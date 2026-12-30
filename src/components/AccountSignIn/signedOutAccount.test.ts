@@ -93,6 +93,37 @@ describe("signedOutAccount", () => {
     expect(signedOutAccount("claude", undefined, "signed_out")).toEqual({ label: "Claude Code" });
   });
 
+  it("warns about a login the vendor refused while its probe still reads signed in", () => {
+    const accounts = [account("default"), account("work", "signed_in", true)];
+    const refused = (status: "signed_out" | "ok" | "stale") => ({
+      work: {
+        limits: null,
+        refresh: { status, at: 1, next_allowed_at: null, failures: 0 },
+      },
+    });
+    const on = (limits: ReturnType<typeof refused>) =>
+      signedOutOn(THIS_MAC, "claude", { accounts, auth: "signed_in", limits });
+    expect(on(refused("signed_out"))).toEqual({
+      accountId: "work",
+      label: "Claude Code account work",
+    });
+    // A later read that went through clears it; one that says nothing about
+    // the login never raised it.
+    expect(on(refused("ok"))).toBeNull();
+    expect(on(refused("stale"))).toBeNull();
+  });
+
+  it("reads another account's refusal as nothing about the one in use", () => {
+    const accounts = [account("default", "signed_in", true), account("work")];
+    const limits = {
+      work: {
+        limits: null,
+        refresh: { status: "signed_out" as const, at: 1, next_allowed_at: null, failures: 0 },
+      },
+    };
+    expect(signedOutOn(THIS_MAC, "claude", { accounts, auth: "signed_in", limits })).toBeNull();
+  });
+
   it("goes by a paired host's own answer, never by this Mac's logins", () => {
     const signedOutHere = {
       accounts: [account("default", "signed_out", true)],

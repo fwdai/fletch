@@ -2457,7 +2457,7 @@ fn spawn_timed_out(sup: &Supervisor, ctx: &Arc<EngineCtx>, launch: &Launch, time
         return;
     }
     let agent_id = launch.agent_id();
-    tracing::warn!(agent_id, error = %err, "agent launch failed");
+    log_launch_failure(agent_id, &err);
     let taken = sup.agents.lock().remove(agent_id);
     if let Some(agent) = taken {
         let _ = agent.shutdown();
@@ -2465,17 +2465,25 @@ fn spawn_timed_out(sup: &Supervisor, ctx: &Arc<EngineCtx>, launch: &Launch, time
     sup.activities.lock().remove(agent_id);
 }
 
+/// The host log's line for a launch that failed, the same fields whichever
+/// way it failed, so one search finds them all. `kind` is telemetry's
+/// reading of the message (`turn_error::classify`): for counting and
+/// searching, never for acting on.
+fn log_launch_failure(agent_id: &str, err: &str) {
+    tracing::warn!(
+        agent_id,
+        kind = super::turn_error::classify(err),
+        error = %err,
+        "agent launch failed"
+    );
+}
+
 /// `launch` failed with `err`: its agent is left in `Error` with the reason,
 /// unless the launch was ended from outside first (`Launch`), whose failure
 /// is nobody's to see.
 pub(super) fn fail_spawn(sup: &Supervisor, ctx: &Arc<EngineCtx>, launch: &Launch, err: String) {
     if sup.settle_launch(ctx, launch, AgentStatus::Error, Some(err.clone())) {
-        tracing::warn!(
-            agent_id = launch.agent_id(),
-            kind = super::turn_error::classify(&err),
-            error = %err,
-            "agent launch failed"
-        );
+        log_launch_failure(launch.agent_id(), &err);
     } else {
         tracing::info!(
             agent_id = launch.agent_id(),

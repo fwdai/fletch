@@ -219,6 +219,7 @@ mod tests {
             ("exit status: 1: ProviderModelNotFoundError: no such model", "unknown_model"),
             // agy's own print-mode deadline.
             ("Agent process exited: exit status: 1: Error: timeout waiting for response", "timeout"),
+            ("Spawn timed out after 90s — process did not become ready.", "timeout"),
             ("exit status: 1: bash: Operation not permitted", "sandbox_denied"),
             ("exit status: 1: TypeError: fetch failed (ECONNREFUSED)", "network"),
             ("agent spawn: No such file or directory (os error 2)", "spawn_failed"),

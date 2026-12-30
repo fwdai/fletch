@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useState } from "react";
+import { DEFAULT_ACCOUNT_ID } from "@/api/types/providers";
 import { ProviderLoginTerminal } from "@/components/SettingsScreen/ProviderLogin";
 import {
   closeLogin,
@@ -6,7 +7,7 @@ import {
   loginKey,
 } from "@/components/SettingsScreen/ProviderLogin/loginSessions";
 import { Button } from "@/components/ui/Button";
-import { PROVIDER_DETAIL } from "@/data/providerDetail";
+import { PROVIDER_DETAIL, supportsAccounts } from "@/data/providerDetail";
 import { type ProviderId, providerLabel } from "@/data/providers";
 import { useAppStore } from "@/store";
 import { hostSignInFix, useHostEntry } from "@/store/capabilities";
@@ -43,6 +44,7 @@ export function SignInNotice({ provider, accountId, title, detail, actions, plac
   const env = useHostEntry();
   const remote = env.kind === "remote";
   const refreshProviderAuth = useAppStore((s) => s.refreshProviderAuth);
+  const refreshProviderLimits = useAppStore((s) => s.refreshProviderLimits);
   const openSettingsScreen = useAppStore((s) => s.openSettingsScreen);
   const [open, setOpen] = useState(false);
   const key = loginKey(provider, accountId);
@@ -55,11 +57,16 @@ export function SignInNotice({ provider, accountId, title, detail, actions, plac
     setOpen(true);
   };
   // Re-probed on both endings: a user who closes the terminal after finishing
-  // in the browser gets the same refresh as a clean exit.
+  // in the browser gets the same refresh as a clean exit. The vendor is asked
+  // again too, since its refusal of the old login is one of the things a
+  // warning goes by (`signedOutAccount`).
   const close = useCallback(() => {
     setOpen(false);
     void refreshProviderAuth();
-  }, [refreshProviderAuth]);
+    if (supportsAccounts(provider)) {
+      void refreshProviderLimits(provider, accountId ?? DEFAULT_ACCOUNT_ID).catch(() => {});
+    }
+  }, [refreshProviderAuth, refreshProviderLimits, provider, accountId]);
   const finished = useCallback(() => {
     void closeLogin(key);
     close();

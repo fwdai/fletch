@@ -1,4 +1,5 @@
 import {
+  type AccountLimits,
   DEFAULT_ACCOUNT_ID,
   type ProviderAccount,
   type ProviderAuthStatus,
@@ -18,11 +19,16 @@ export interface SignedOutAccount {
   label: string;
 }
 
-/** This Mac's own reading of its logins: the listed accounts of a provider
- *  and its one probe. Says nothing about any other machine. */
+/** This Mac's own reading of its logins: the listed accounts of a provider,
+ *  its one probe, and what the vendor last answered each account's usage
+ *  read with. Says nothing about any other machine. */
 export interface LocalLogins {
   accounts: ProviderAccount[] | undefined;
   auth: ProviderAuthStatus | undefined;
+  /** By account id. The probe only looks at what is stored, so a login the
+   *  vendor has since refused still probes as signed in; the usage read is
+   *  the one place that refusal shows before a launch meets it. */
+  limits?: Record<string, AccountLimits>;
 }
 
 /** The account a workspace of `provider` started on `env` would run under,
@@ -35,7 +41,9 @@ export interface LocalLogins {
  *  Which machine decides which facts count, as in the composer's
  *  availability rule. This Mac: `local`, by account, `picked` if the
  *  workspace names one, else the active account in Settings; a provider
- *  without accounts answers for its one login. A paired host: its own
+ *  without accounts answers for its one login. An account is signed out when
+ *  its probe says so, or when the vendor refused its login at the last usage
+ *  read, until a later read succeeds (`useSignedOutAccount` asks again). A paired host: its own
  *  `host_providers` answer and nothing else. It reports one login per
  *  provider, so no account is named, and this Mac's logins have no say. */
 export function signedOutAccount(
@@ -48,13 +56,15 @@ export function signedOutAccount(
     const row = env.providers?.find((p) => p.id === provider);
     return row?.auth === "signed_out" ? { label: providerLabel(provider) } : null;
   }
-  const { accounts, auth } = local;
+  const { accounts, auth, limits } = local;
   if (!supportsAccounts(provider) || !accounts?.length) {
     return auth === "signed_out" ? { label: providerLabel(provider) } : null;
   }
   const id = picked ? listedAccountId(accounts, picked) : activeAccountId(accounts);
   const account = accounts.find((a) => a.id === id);
-  if (account?.status !== "signed_out") return null;
+  if (!account) return null;
+  const refused = limits?.[account.id]?.refresh?.status === "signed_out";
+  if (account.status !== "signed_out" && !refused) return null;
   const managed = account.managed && account.id !== DEFAULT_ACCOUNT_ID;
   return managed
     ? {
