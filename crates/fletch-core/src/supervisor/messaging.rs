@@ -716,15 +716,20 @@ async fn deliver_as_turn(
     // this attempt (`Supervisor::delivered_turn`).
     let attempt_before = sup.remember_turn(agent_id, msg);
     if let Err(e) = sup.deliver_user_message(agent_id, &msg.turn_id, &msg.text, &msg.attachments) {
-        // Nothing was handed over, so nothing ran: back to rest without the
-        // turn-end side effects, for the caller's re-queue to retry against.
-        sup.revert_turn_start(ctx, agent_id, &msg.turn_id, resting);
+        // Nothing was handed over, so nothing ran, and the caller holds the
+        // message. Where the agent rests now depends on why.
         sup.restore_turn(agent_id, attempt_before);
-        // A hand-off refused for want of a login (codex writes its credential
-        // ahead of every turn) is no passing failure: the agent waits for
-        // the sign-in, with the message the caller holds.
         if e.owes_sign_in() {
-            sup.rest_for_sign_in(ctx, agent_id, &e);
+            // Refused for want of a login (codex reads its account ahead of
+            // every turn): no passing failure. The agent goes from the turn
+            // it opened straight to waiting for the sign-in, and is never
+            // announced as idle in between, which would read as the turn
+            // having completed.
+            sup.rest_for_sign_in(ctx, agent_id, &msg.turn_id, &e);
+        } else {
+            // Back to rest without the turn-end side effects, for the
+            // caller's re-queue to retry against.
+            sup.revert_turn_start(ctx, agent_id, &msg.turn_id, resting);
         }
         return Err(e);
     }

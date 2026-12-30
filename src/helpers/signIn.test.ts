@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { agentDotStatus } from "@/components/TitleBar/WorkspaceStatus/derive";
-import { errorKindPatch, needsSignIn, sessionExpired, signInAsk } from "./signIn";
+import { failurePatch, needsSignIn, sessionExpired, signInAsk } from "./signIn";
 
 describe("needsSignIn", () => {
   it("is the host's sign-in kind of error, and no other state", () => {
@@ -63,24 +63,39 @@ describe("signInAsk", () => {
 });
 
 // Every copy of a record a client keeps (the sidebar's, a planning chat's, a
-// list read while the status arrived) takes the kind by this one rule.
-describe("errorKindPatch", () => {
-  const record = { status: "idle", error_kind: null as string | null };
+// list read while the status arrived) takes its failure by this one rule.
+describe("failurePatch", () => {
+  const setup = "Sign-in needed: No Pi credentials for Linux VMs. Set a provider API key.";
+  const waiting = { status: "error", last_error: setup, error_kind: "auth" } as const;
+  type Failure = { last_error?: string | null; error_kind?: string | null };
+  const recordAfter = (record: Failure, ...events: Parameters<typeof failurePatch>[0][]) => {
+    let out = record;
+    for (const e of events) out = { ...out, ...failurePatch(e) };
+    return out;
+  };
 
-  it("sets the kind an error names and clears it with any other status", () => {
-    const failed = { ...record, ...errorKindPatch({ status: "error", error_kind: "auth" }) };
-    expect(failed.error_kind).toBe("auth");
-    expect({ ...failed, ...errorKindPatch({ status: "running" }) }.error_kind).toBeNull();
-    expect(
-      { ...failed, ...errorKindPatch({ status: "idle", error_kind: "auth" }) }.error_kind,
-    ).toBeNull();
+  it("takes the text of an error and the kind it came with", () => {
+    expect(recordAfter({}, waiting)).toEqual({ last_error: setup, error_kind: "auth" });
   });
 
-  it("keeps the kind when an error is announced again without it", () => {
-    const failed = { ...record, error_kind: "auth" };
-    expect({ ...failed, ...errorKindPatch({ status: "error" }) }.error_kind).toBe("auth");
-    expect({ ...failed, ...errorKindPatch({ status: "error", error_kind: null }) }.error_kind).toBe(
-      "auth",
-    );
+  // A turn settled at rest announces the error again with nothing else: the
+  // setup instructions and the sign-in kind must both still be there.
+  it("keeps the failure when the error is announced again without its text", () => {
+    const again = recordAfter({}, waiting, { status: "error" });
+    expect(again).toEqual({ last_error: setup, error_kind: "auth" });
+    expect(
+      recordAfter({}, waiting, { status: "error", last_error: null, error_kind: null }),
+    ).toEqual(again);
+  });
+
+  it("never keeps one failure's kind for another's text", () => {
+    const crashed = recordAfter({}, waiting, { status: "error", last_error: "exit status: 139" });
+    expect(crashed).toEqual({ last_error: "exit status: 139", error_kind: null });
+  });
+
+  it("clears the failure with any other status", () => {
+    for (const status of ["spawning", "running", "idle", "stopped"] as const) {
+      expect(recordAfter({}, waiting, { status })).toEqual({ last_error: null, error_kind: null });
+    }
   });
 });

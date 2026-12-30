@@ -55,14 +55,20 @@ export function signInAsk(
   };
 }
 
-/** The `error_kind` a status event leaves on its agent's record, as a patch
- *  to spread over it: the event's kind with an `error`, none with any other
- *  status. An `error` re-announced without its kind (a turn settled at rest)
- *  patches nothing, so the record keeps the kind it had. One rule for every
- *  copy of the record a client keeps. */
-export function errorKindPatch(
-  e: Pick<AgentStatusEvent, "status" | "error_kind">,
-): Pick<AgentRecord, "error_kind"> | Record<string, never> {
-  if (e.status !== "error") return { error_kind: null };
-  return e.error_kind == null ? {} : { error_kind: e.error_kind };
+/** The failure a status event leaves on its agent's record, as a patch to
+ *  spread over it. One rule for every copy of the record a client keeps:
+ *
+ *  - any status but `error`: no failure, so its text and kind are cleared;
+ *  - an `error` with its text: that text and the kind it came with, a kind
+ *    of none included (the text of one failure never keeps the kind of
+ *    another);
+ *  - an `error` announced again without its text (a turn settled at rest):
+ *    nothing, so the record keeps the failure it had. */
+export function failurePatch(
+  e: Pick<AgentStatusEvent, "status"> &
+    Partial<Pick<AgentStatusEvent, "last_error" | "error_kind">>,
+): Partial<Pick<AgentRecord, "last_error" | "error_kind">> {
+  if (e.status !== "error") return { last_error: null, error_kind: null };
+  if (e.last_error == null) return {};
+  return { last_error: e.last_error, error_kind: e.error_kind ?? null };
 }

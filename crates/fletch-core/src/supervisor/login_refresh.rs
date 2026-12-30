@@ -858,13 +858,28 @@ impl Supervisor {
         LoginVerdict::Retrying
     }
 
-    /// The agent's login went while its process was up between turns, and a
-    /// hand-off was refused for it (`owed`). The process is retired and the
-    /// agent waits for the sign-in exactly as one whose launch was refused
-    /// does: no process, the sign-in owed, its message held. There is one
-    /// such state, so one way back from it, a launch: the sign-in's
-    /// (`Supervisor::sign_in_ended`), Try again's, or the next message's.
-    pub(super) fn rest_for_sign_in(&self, ctx: &Arc<EngineCtx>, agent_id: &str, owed: &Error) {
+    /// The agent's login went while its process was up between turns, and
+    /// the hand-off of turn `turn_id` was refused for it (`owed`). The
+    /// process is retired and the agent waits for the sign-in exactly as one
+    /// whose launch was refused does: no process, the sign-in owed, its
+    /// message held. There is one such state, so one way back from it, a
+    /// launch: the sign-in's (`Supervisor::sign_in_ended`), Try again's, or
+    /// the next message's.
+    ///
+    /// The turn the hand-off had opened ends here, in that state and with
+    /// nothing recorded for it: its start stamp is withdrawn first, so the
+    /// status change closes no turn row and the delivery after the sign-in
+    /// stamps its own.
+    pub(super) fn rest_for_sign_in(
+        &self,
+        ctx: &Arc<EngineCtx>,
+        agent_id: &str,
+        turn_id: &str,
+        owed: &Error,
+    ) {
+        if let Err(e) = self.workspace.unmark_user_turn_started(turn_id) {
+            tracing::warn!(error = %e, agent_id, "withdraw user turn start failed");
+        }
         self.bump_generation(agent_id);
         let agent = self.agents.lock().remove(agent_id);
         self.activities.lock().remove(agent_id);

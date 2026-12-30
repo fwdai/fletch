@@ -35,7 +35,7 @@ import {
   reduceRecords,
   settleLiveUsage,
 } from "@/helpers";
-import { errorKindPatch, needsSignIn } from "@/helpers/signIn";
+import { failurePatch, needsSignIn } from "@/helpers/signIn";
 import { pushShellOutput } from "@/pty/buffers";
 import { decodeBase64 } from "@/pty/decode";
 import { getOrCreateAccount, toProfile } from "@/storage/accounts";
@@ -574,13 +574,10 @@ export const registerEventListeners = async (engine: Engine, set: AppSet, get: A
         const prevStatus = agentRecord(state, e.agent_id)?.status;
         // The record itself, in whichever registry holds it — a Roadmap chat is
         // not in the workspace snapshot but follows status the same way.
-        const record = patchAgentRecord(state, e.agent_id, (a) => ({
+        const record = patchAgentRecord(state, e.agent_id, {
           status: e.status,
-          last_error: e.last_error ?? a.last_error,
-          // A status re-announced without its error (a turn settled at rest)
-          // keeps the kind it had; any other status has no failure to name.
-          ...errorKindPatch(e),
-        }));
+          ...failurePatch(e),
+        });
         // The turn the host has open as of this status (helpers/turn): what
         // every surface reads "working" and its clock from.
         const turnStartedAt = followTurn(state.turnStartedAt, e.agent_id, e.status, e.turn_since);

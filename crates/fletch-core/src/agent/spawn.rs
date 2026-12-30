@@ -314,14 +314,25 @@ impl CodexHome {
     /// again by the same rule (`accounts::ensure_signed_in`), since the
     /// runner outlives a sign-out, and then writes the turn's credential. A
     /// login gone since the launch refuses the turn as a sign-in owed rather
-    /// than letting the CLI run without one.
+    /// than letting the CLI run without one, and takes the workspace's copy
+    /// of the old credential with it.
     fn turn_prep(self, account: Option<&str>) -> TurnPrep {
         let account = account
             .filter(|id| !accounts::is_default(id))
             .map(str::to_string);
         std::sync::Arc::new(move || {
-            accounts::ensure_signed_in("codex", account.as_deref())?;
-            self.write_credential()
+            match accounts::ensure_signed_in("codex", account.as_deref()) {
+                Ok(()) => self.write_credential(),
+                Err(owed) => {
+                    // Signed out: the copy of the old login this workspace
+                    // ran on goes too, as it does when a refresh is refused
+                    // (`codex_home::write_launch_credential`).
+                    if owed.owes_sign_in() {
+                        codex_home::write_launch(&self.overlay, None)?;
+                    }
+                    Err(owed)
+                }
+            }
         })
     }
 
@@ -913,6 +924,10 @@ mod tests {
             std::fs::remove_file(account.join("auth.json")).unwrap();
             let refused = before_turn().unwrap_err();
             assert!(refused.owes_sign_in(), "{refused}");
+            assert!(
+                !overlay.join("auth.json").exists(),
+                "the old credential does not stay in the workspace"
+            );
         });
     }
 
