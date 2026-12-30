@@ -20,7 +20,7 @@ import { isAgentBusy } from "@/helpers";
 import { useAppStore } from "@/store";
 import { Changes } from "./Changes";
 import { type CodeMode, loadBase, loadMode, saveBase, saveMode } from "./prefs";
-import { useAgentGit } from "./useAgentGit";
+import { useAgentGit, useChangedCount } from "./useAgentGit";
 
 export function CodePanel({
   agent,
@@ -149,8 +149,7 @@ function ModeSwitch({
   // checkouts: work the Changes list shows. The fleet shortstats stand in
   // until the agent's own poll has answered.
   const git = useAgentGit(agent);
-  const shortDirty = useAppStore((s) => s.gitShortstats[agent.id]?.file_count ?? 0);
-  const dirty = git.files?.length ?? shortDirty;
+  const dirty = useChangedCount(agent);
   const hasChanges = dirty > 0 || git.ahead > 0;
   // Whether the agent is mid-turn — the dot is green & pulsing only then, and
   // goes grey when work stops so it never implies activity that isn't there.

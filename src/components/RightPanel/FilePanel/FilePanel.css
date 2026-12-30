@@ -458,6 +458,16 @@
   background: color-mix(in oklch, var(--success), transparent 92%);
   border-bottom: 1px solid color-mix(in oklch, var(--success), transparent 80%);
 }
+.fp-banner.conflict {
+  color: var(--att);
+  background: color-mix(in oklch, var(--att), transparent 92%);
+  border-bottom: 1px solid color-mix(in oklch, var(--att), transparent 80%);
+}
+.fp-banner-acts {
+  margin-left: auto;
+  flex-shrink: 0;
+  gap: 6px;
+}
 
 /* ── editor (textarea + highlight overlay + gutter) ── */
 .fp-editor {

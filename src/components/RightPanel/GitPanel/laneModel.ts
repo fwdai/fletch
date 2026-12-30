@@ -110,3 +110,11 @@ export function buildLanes(
 export function defaultLane(lanes: Lane[]): Lane | null {
   return lanes[0] ?? null;
 }
+
+/** A lane named in a few words, for wherever its row is not on screen (the
+ *  folded panel): its PR, else its branch, after its repo in a multi-repo
+ *  workspace. */
+export function laneName(lane: Lane): string {
+  const own = lane.pr ? `#${lane.pr.state.number}` : (lane.branch ?? "no branch yet");
+  return lane.scope ? `${lane.scope.label} · ${own}` : own;
+}

@@ -1,6 +1,7 @@
 // Loads a checkout file's contents and routes to the right view: the image
 // itself for an image, a "no preview" message for other binary / too-large /
 // unreadable files, a loading state, or the editable FileEditor.
+import { useState } from "react";
 import type { AgentRecord, DiffBaseMode } from "@/api";
 import { ImagePreview } from "@/components/RightPanel/ImagePreview";
 import { basename, parentDir } from "@/util/format";
@@ -15,7 +16,21 @@ interface FileViewerProps {
   onBack: () => void;
 }
 
-export function FileViewer({ agent, path, diffBase, onBack }: FileViewerProps) {
+/** One load of the file and the view over it. An editor that must start over
+ *  (the file moved under it and it has nothing to keep) asks for a reload,
+ *  which is a fresh load: read again, routed again, a new editor. */
+export function FileViewer(props: FileViewerProps) {
+  const [load, setLoad] = useState(0);
+  return <FileLoad key={load} {...props} onReload={() => setLoad((n) => n + 1)} />;
+}
+
+function FileLoad({
+  agent,
+  path,
+  diffBase,
+  onBack,
+  onReload,
+}: FileViewerProps & { onReload: () => void }) {
   const name = basename(path);
   const dir = parentDir(path);
   const { contents, error } = useCheckoutFile(agent.id, path, diffBase);
@@ -74,7 +89,7 @@ export function FileViewer({ agent, path, diffBase, onBack }: FileViewerProps) {
 
   return (
     <FileEditor
-      key={path}
+      key={`${agent.id}\n${path}`}
       agent={agent}
       path={path}
       name={name}
@@ -82,6 +97,7 @@ export function FileViewer({ agent, path, diffBase, onBack }: FileViewerProps) {
       file={contents}
       diffBase={diffBase}
       onBack={onBack}
+      onReload={onReload}
     />
   );
 }

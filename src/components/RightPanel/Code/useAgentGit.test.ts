@@ -4,7 +4,13 @@ import type { AgentRecord, FileStatus, GitState } from "@/api";
 import { useAppStore } from "@/store";
 import { checkoutKey } from "@/store/git";
 import { act, renderHook } from "@/test/render";
-import { aggregateGit, type CheckoutGit, useAgentGit } from "./useAgentGit";
+import {
+  aggregateGit,
+  type CheckoutGit,
+  countChanged,
+  treeSignal,
+  useAgentGit,
+} from "./useAgentGit";
 
 const file = (path: string): FileStatus => ({
   path,
@@ -128,5 +134,65 @@ describe("useAgentGit", () => {
     act(() => useAppStore.setState((s) => ({ rightCollapsed: !s.rightCollapsed })));
     expect(result.current).toBe(before.answer);
     expect(renders.count).toBe(before.renders);
+  });
+});
+
+describe("countChanged", () => {
+  it("is the length of the aggregated list, whatever the checkouts hold", () => {
+    const cases: CheckoutGit[][] = [
+      [checkout("app")],
+      [checkout("app", { state: state(0, "a.ts", "b.ts") })],
+      [checkout("web", { state: state(0) }), checkout("api", { state: state(1, "x.rs", "y.rs") })],
+      [checkout("web", { state: state(0, "a.ts") }), checkout("api")],
+      [
+        checkout("web", { state: state(0, "a.ts") }),
+        checkout("api", { state: state(0, "stale.rs"), blocked: ["core.fsmonitor"] }),
+      ],
+    ];
+    for (const checkouts of cases) {
+      expect(countChanged(checkouts)).toBe(aggregateGit(checkouts).files?.length ?? null);
+    }
+  });
+});
+
+describe("treeSignal", () => {
+  const at = (head_sha: string, ...files: FileStatus[]) =>
+    ({ head_sha, branch: "feat", ahead: 0, behind: 0, files }) as GitState;
+
+  it("holds still while nothing about the file or the checkout changes", () => {
+    const a = treeSignal([checkout("app", { state: at("s1", file("a.ts")) })], "a.ts");
+    const b = treeSignal([checkout("app", { state: at("s1", file("a.ts")) })], "a.ts");
+    expect(a).toBe(b);
+  });
+
+  it("moves with the file's own status and revision", () => {
+    const clean = treeSignal([checkout("app", { state: at("s1") })], "a.ts");
+    const changed = treeSignal([checkout("app", { state: at("s1", file("a.ts")) })], "a.ts");
+    const again = treeSignal(
+      [checkout("app", { state: at("s1", { ...file("a.ts"), additions: 2 }) })],
+      "a.ts",
+    );
+    expect(new Set([clean, changed, again]).size).toBe(3);
+  });
+
+  it("moves when the checkout does, though the file reads clean before and after", () => {
+    const before = treeSignal([checkout("app", { state: at("s1") })], "a.ts");
+    const after = treeSignal([checkout("app", { state: at("s2") })], "a.ts");
+    expect(after).not.toBe(before);
+  });
+
+  it("ignores another file's edits", () => {
+    const before = treeSignal([checkout("app", { state: at("s1") })], "a.ts");
+    const after = treeSignal([checkout("app", { state: at("s1", file("b.ts")) })], "a.ts");
+    expect(after).toBe(before);
+  });
+
+  it("finds a multi-repo agent's file in its own checkout", () => {
+    const web = checkout("web", { state: at("s1") });
+    const before = treeSignal([web, checkout("api", { state: at("s1") })], "api/x.rs");
+    const after = treeSignal([web, checkout("api", { state: at("s1", file("x.rs")) })], "api/x.rs");
+    const other = treeSignal([web, checkout("api", { state: at("s1", file("x.rs")) })], "web/x.rs");
+    expect(after).not.toBe(before);
+    expect(other).toBe(before);
   });
 });

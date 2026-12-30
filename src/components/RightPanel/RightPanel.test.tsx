@@ -5,7 +5,7 @@
 // and the title bar's git popover ask for — not a tab of its own.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentRecord, GitState } from "@/api";
+import type { AgentRecord, GitState, PrState } from "@/api";
 import { useAppStore } from "@/store";
 import { checkoutKey } from "@/store/git";
 import { fireEvent, render, screen } from "@/test/render";
@@ -50,7 +50,16 @@ beforeEach(() => {
   useAppStore.setState({ gitStates: { a1: git } });
 });
 
+const twoRepos: AgentRecord = {
+  ...agent,
+  repos: [
+    { repo_path: "/repos/acme", subdir: "acme" },
+    { repo_path: "/repos/api", subdir: "api" },
+  ],
+};
+
 const tabs = () => screen.getAllByRole("button").filter((b) => b.className.includes("r-tab"));
+const dock = () => screen.getByRole("button", { name: /^Show git details/ });
 
 describe("RightPanel · git inside the Code tab", () => {
   it("has no Git tab, and counts the changed files on Code", () => {
@@ -61,7 +70,7 @@ describe("RightPanel · git inside the Code tab", () => {
   it("folds git to one line and the next action under the code", () => {
     render(<RightPanel agent={agent} />);
     expect(screen.getByText("the changes")).toBeTruthy();
-    const dock = screen.getByRole("button", { name: "Show git details" });
+    const dock = screen.getByRole("button", { name: /^Show git details/ });
     expect(dock.textContent).toBe("Changes1 file");
     expect(screen.queryByText("feat/dock")).toBeNull();
     expect(document.querySelector(".git-foot .git-act")).toBeTruthy();
@@ -69,7 +78,7 @@ describe("RightPanel · git inside the Code tab", () => {
 
   it("unfolds git in the code's place, and folds it back", () => {
     render(<RightPanel agent={agent} />);
-    fireEvent.click(screen.getByRole("button", { name: "Show git details" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Show git details/ }));
     expect(useAppStore.getState().rightPanelTabs.a1).toBe("git");
     expect(screen.getByText("feat/dock")).toBeTruthy();
     expect(screen.queryByText("the changes")).toBeNull();
@@ -94,30 +103,66 @@ describe("RightPanel · git inside the Code tab", () => {
     expect(useAppStore.getState().rightPanelTabs.a1).toBe("git");
   });
 
-  it("names the repo the folded actions apply to in a multi-repo workspace", () => {
-    const two: AgentRecord = {
-      ...agent,
-      repos: [
-        { repo_path: "/repos/acme", subdir: "acme" },
-        { repo_path: "/repos/api", subdir: "api" },
-      ],
-    };
+  it("names the repo and branch the folded actions apply to in a multi-repo workspace", () => {
     useAppStore.setState({
       gitStates: { a1: git, [checkoutKey("a1", "api")]: { ...git, branch: "feat/api" } },
     });
-    render(<RightPanel agent={two} />);
-    const dock = () => screen.getByRole("button", { name: "Show git details" });
-    expect(dock().querySelector(".gd-repo")?.textContent).toBe("acme");
+    render(<RightPanel agent={twoRepos} />);
+    expect(dock().querySelector(".gd-target")?.textContent).toBe("acme · feat/dock");
 
     fireEvent.click(dock());
     fireEvent.click(screen.getByRole("radio", { name: /feat\/api/ }));
     fireEvent.click(screen.getByRole("button", { name: "Hide git details" }));
-    expect(dock().querySelector(".gd-repo")?.textContent).toBe("api");
+    expect(dock().querySelector(".gd-target")?.textContent).toBe("api · feat/api");
+    expect(dock().getAttribute("aria-label")).toBe("Show git details for api · feat/api");
   });
 
-  it("says no repo on the folded line of a single-repo workspace", () => {
+  it("names no lane on the folded line when the workspace has only one", () => {
     render(<RightPanel agent={agent} />);
-    expect(document.querySelector(".git-dock .gd-repo")).toBeNull();
+    expect(document.querySelector(".git-dock .gd-target")).toBeNull();
+    expect(dock().getAttribute("aria-label")).toBe("Show git details");
+  });
+
+  it("names the PR a folded Switch will check out, and checks out that one", () => {
+    const pr = (number: number, branch: string): PrState => ({
+      number,
+      url: `https://x/${number}`,
+      state: "open",
+      title: `pr ${number}`,
+      mergeable: "mergeable",
+      branch,
+    });
+    const checkoutPr = vi.fn(async () => true);
+    useAppStore.setState({
+      checkoutPr,
+      // A clean tree: one with uncommitted work is not switched away from.
+      gitStates: { a1: { ...git, files: [], additions: 0 } },
+      prStates: { a1: pr(7, "feat/dock") },
+      prSets: {
+        a1: [
+          { state: pr(9, "feat/other"), checks: null },
+          { state: pr(7, "feat/dock"), checks: null },
+        ],
+      },
+    });
+    render(<RightPanel agent={agent} />);
+    expect(dock().querySelector(".gd-target")?.textContent).toBe("#7");
+
+    fireEvent.click(dock());
+    fireEvent.click(screen.getByRole("radio", { name: /feat\/other/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide git details" }));
+    expect(dock().querySelector(".gd-target")?.textContent).toBe("#9");
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch to this PR" }));
+    expect(checkoutPr).toHaveBeenCalledWith("a1", 9, undefined);
+  });
+
+  it("counts a secondary checkout's changed files on the Code tab", () => {
+    useAppStore.setState({
+      gitStates: { a1: { ...git, files: [] }, [checkoutKey("a1", "api")]: git },
+    });
+    render(<RightPanel agent={twoRepos} />);
+    expect(tabs().map((t) => t.textContent)).toEqual(["Code1"]);
   });
 
   it("keeps [ and ] from a diff left open in folded git", () => {
@@ -133,7 +178,7 @@ describe("RightPanel · git inside the Code tab", () => {
     const openOn = () => document.querySelector(".git-body .fp-crumb-file")?.textContent;
     const press = (key: string) => fireEvent.keyDown(window, { key });
 
-    fireEvent.click(screen.getByRole("button", { name: "Show git details" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Show git details/ }));
     fireEvent.click(screen.getByTitle("a.ts"));
     expect(openOn()).toBe("a.ts");
     press("]");

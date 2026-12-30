@@ -588,17 +588,34 @@ button.rg-head {
   flex-shrink: 0;
   color: var(--fg-3);
 }
+/* One line, whatever its width: the title and the chevron keep their size,
+   and the two texts that can be long — the summary and the lane's name —
+   share what is left, each shortened with an ellipsis rather than pushing the
+   other, or the chevron, out of the panel. The summary is the status, so it
+   gets the larger share and a floor the name gives way to. */
+.git-dock .rg-sum {
+  flex: 1 1 0;
+  min-width: 9ch;
+}
 .git-dock .gd-back,
-.git-dock .gd-repo {
+.git-dock .gd-target {
   margin-left: auto;
-  flex-shrink: 0;
   color: var(--fg-3);
 }
-.git-dock .gd-repo {
+.git-dock .gd-back {
+  flex-shrink: 0;
+}
+.git-dock .gd-target {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
 }
 .git-dock .gd-back + .gd-chev,
-.git-dock .gd-repo + .gd-chev {
+.git-dock .gd-target + .gd-chev {
   margin-left: 0;
 }
 

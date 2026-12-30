@@ -77,6 +77,7 @@ export function GitRepoSection({
   repo,
   subdir,
   viewed,
+  target,
   open,
   onOpen,
   onReviewInCode,
@@ -86,6 +87,9 @@ export function GitRepoSection({
   subdir?: string;
   /** The lane the ladder describes, from this checkout. */
   viewed: Lane | null;
+  /** The viewed lane's name (`laneName`) when the workspace has several, for
+   *  the folded panel to say; undefined with one lane. */
+  target?: string;
   /** Unfolded: the body shows. Folded, one line stands for it (`DockBar`)
    *  above the footer, which is there either way. */
   open: boolean;
@@ -350,11 +354,7 @@ export function GitRepoSection({
       {open ? (
         <WorktreesNote worktrees={gitState?.worktrees} />
       ) : (
-        <DockBar
-          row={blocked ? PAUSED_ROW : dockRow(rows)}
-          repo={viewed?.scope?.label}
-          onOpen={onOpen}
-        />
+        <DockBar row={blocked ? PAUSED_ROW : dockRow(rows)} target={target} onOpen={onOpen} />
       )}
 
       {/* ── scrollable body: the lane's way to landing. Hidden rather than

@@ -4,6 +4,7 @@ import { useAppStore } from "@/store";
 import { useGate } from "@/store/capabilities";
 import type { RightPanelTab as TabId } from "@/store/types";
 import { CodePanel } from "./Code";
+import { useChangedCount } from "./Code/useAgentGit";
 import { RunPanel } from "./RunPanel";
 import { TermPanel } from "./TermPanel";
 
@@ -22,12 +23,9 @@ interface Tab {
  *  its diff, with the file explorer/editor, and carries git beneath them. */
 export function RightPanel({ agent }: { agent: AgentRecord }) {
   const features = useAppStore((s) => s.features);
-  // Tab badge: the files with uncommitted changes. Prefer the live file list
-  // from `gitStates`; fall back to `gitShortstats` (refreshed at 5s app-wide)
-  // so the badge is still meaningful before the first full read.
-  const gitFiles = useAppStore(
-    (s) => s.gitStates[agent.id]?.files.length ?? s.gitShortstats[agent.id]?.file_count ?? 0,
-  );
+  // Tab badge: the files with uncommitted changes, across every checkout —
+  // the same count the Code panel's Changes switch goes by.
+  const gitFiles = useChangedCount(agent);
   // Live run state (setup or running) → the Run tab shows a green dot, matching
   // the Code panel's "Live" indicator, so a running app is visible from any tab.
   const runActive = useAppStore((s) => {

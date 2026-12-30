@@ -4,15 +4,19 @@ import type { LadderRow } from "./ladderModel";
 
 /** The git ladder folded to one line under the code: the row that matters now
  *  (`dockRow`), and the way into the lanes, the ladder and everything on it.
- *  In a multi-repo workspace it names the repo the line and the action button
- *  beneath it are about, since the lanes that say so are folded away. */
+ *
+ *  The line and the action button beneath it are about one lane — the one in
+ *  view when the panel was folded. With several lanes (PRs, repos) the rows
+ *  that say which are folded away, so the bar names it (`target`), to the eye
+ *  and to a screen reader alike. */
 export function DockBar({
   row,
-  repo,
+  target,
   onOpen,
 }: {
   row: LadderRow | null;
-  repo?: string;
+  /** The lane's name (`laneName`); absent when the workspace has one lane. */
+  target?: string;
   onOpen: () => void;
 }) {
   return (
@@ -27,7 +31,7 @@ export function DockBar({
         .filter(Boolean)
         .join(" ")}
       aria-expanded={false}
-      aria-label="Show git details"
+      aria-label={target ? `Show git details for ${target}` : "Show git details"}
       onClick={onOpen}
     >
       {row ? (
@@ -42,9 +46,9 @@ export function DockBar({
           <span className="rg-title text-sm">Git</span>
         </>
       )}
-      {repo && (
-        <span className="gd-repo text-xs" title={`Git actions here apply to ${repo}`}>
-          {repo}
+      {target && (
+        <span className="gd-target text-xs" title={`Git here is about ${target}`}>
+          {target}
         </span>
       )}
       <Icon name="chevU" size={10} className="gd-chev" />

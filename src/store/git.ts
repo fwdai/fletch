@@ -19,6 +19,7 @@ import { setSetting } from "@/storage/settings";
 import { newestWins } from "@/util/newestWins";
 import { environmentEntry } from "./environments";
 import { gateReason } from "./gates";
+import { withEditorsSettled } from "./openEditors";
 import { applyPrStateChanged, prWriteOrderOf, upsertState } from "./prEvents";
 import type { PrWriteOrder } from "./prWriteOrder";
 import type { SliceCreator } from "./types";
@@ -233,7 +234,9 @@ export function splitCheckoutKey(key: string): { agentId: string; subdir?: strin
 }
 
 // Shared shape for the simple git mutations: run the backend call, refresh git
-// state on success, otherwise record the error and report failure.
+// state on success, otherwise record the error and report failure. The call
+// reads or moves the working tree, so it runs with the editors over that tree
+// settled (`openEditors`).
 const runGitMutation = async (
   get: GitGet,
   agentId: string,
@@ -241,7 +244,7 @@ const runGitMutation = async (
   subdir?: string,
 ): Promise<boolean> => {
   try {
-    await fn();
+    await withEditorsSettled(agentId, fn);
     await get().fetchGitState(agentId, subdir);
     return true;
   } catch (e) {
@@ -607,7 +610,10 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get, { api, hostId }
         return;
       }
       try {
-        const recorded = await api.delegateGit(agentId, action, params, subdir);
+        // The agent is about to read the tree: what the user typed is in it first.
+        const recorded = await withEditorsSettled(agentId, () =>
+          api.delegateGit(agentId, action, params, subdir),
+        );
         // The host's `delegation:changed` says the same and may land either side
         // of this reply. Writing now shows the label without waiting for the
         // event; the one thing it must not do is resurrect a delegation whose end
@@ -767,7 +773,7 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get, { api, hostId }
 
     commitAndOpenPr: async (agentId, message, subdir) => {
       try {
-        await api.commitAgent(agentId, message, subdir);
+        await withEditorsSettled(agentId, () => api.commitAgent(agentId, message, subdir));
         await api.pushAgent(agentId, subdir);
         const pr = await api.createPr(agentId, "", "", subdir);
         // Authoritative: we just created this PR, now the checkout's focused one.
@@ -852,7 +858,7 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get, { api, hostId }
         return false;
       }
       try {
-        const pr = await api.checkoutPr(agentId, number, subdir);
+        const pr = await withEditorsSettled(agentId, () => api.checkoutPr(agentId, number, subdir));
         set((s) => applyPrStateChanged(prOrder(), s, { agent_id: agentId, subdir, state: pr }));
         await get().fetchGitState(agentId, subdir);
         return true;

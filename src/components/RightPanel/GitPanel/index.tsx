@@ -6,7 +6,7 @@ import { DockHeader } from "./DockBar";
 import { GitRepoSection } from "./GitRepoSection";
 import { scopeOf, useWorkspaceLanes } from "./hooks/useWorkspaceLanes";
 import { Lanes } from "./Lanes";
-import { defaultLane } from "./laneModel";
+import { defaultLane, laneName } from "./laneModel";
 
 /** State-aware git panel driven by live git state from the Tauri backend: one
  *  header of lanes, one ladder, one footer, whatever the number of repos.
@@ -64,6 +64,9 @@ export function GitPanel({
         repo={scope?.repo}
         subdir={scope?.subdir}
         viewed={viewed}
+        // With one lane there is nothing to tell apart; with several, the
+        // folded panel has to say which one its line and its actions are about.
+        target={viewed && lanes.length > 1 ? laneName(viewed) : undefined}
         open={open}
         onOpen={() => onToggle(true)}
         onReviewInCode={onReviewInCode}
