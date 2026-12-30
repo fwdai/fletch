@@ -260,6 +260,21 @@ describe("FileEditor · the file changed on disk", () => {
     expect(useAppStore.getState().lastError).toBeNull();
   });
 
+  it("shows the conflict, and both ways out, in the Diff view too", async () => {
+    open();
+    type("one\nmine\n");
+    // To Diff before the autosave runs and finds the change.
+    fireEvent.click(screen.getByTitle("Show what the agent changed"));
+    disk = "theirs\n";
+    await pass(600);
+    expect(document.querySelector("textarea")).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("changed on disk");
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    await pass();
+    expect(disk).toBe("one\nmine\n");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("offers no Revert while the conflict stands", async () => {
     open();
     type("one\nmine\n");

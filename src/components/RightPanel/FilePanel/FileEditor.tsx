@@ -371,6 +371,9 @@ export function FileEditor({
         }
       />
 
+      {/* Above the views, not inside one: saving has stopped whichever is showing. */}
+      {conflict && <ConflictBanner busy={resolving} onReload={reload} onKeepMine={keepMine} />}
+
       {diffView ? (
         <FileDiff
           agentId={agent.id}
@@ -389,7 +392,6 @@ export function FileEditor({
               <span>Deleted by the agent. Edits here re-create the file.</span>
             </div>
           )}
-          {conflict && <ConflictBanner busy={resolving} onReload={reload} onKeepMine={keepMine} />}
           {file.status === "A" && value === originalText && (
             <div className="fp-banner flex-center add">
               <Icon name="plus" size={12} />
