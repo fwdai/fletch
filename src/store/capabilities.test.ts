@@ -471,6 +471,14 @@ describe("hostSignInFix", () => {
     );
     expect(hostSignInFix(host(), "claude")).toBe("On Cloud box: sign it in there.");
   });
+
+  // The host's login command signs in the provider's default login only.
+  it("sends a managed account to the host's Settings, not to the login command", () => {
+    const env = withProviders([provider({ id: "claude", auth: "signed_out" })]);
+    const fix = hostSignInFix(env, "claude", "work");
+    expect(fix).toBe("On Cloud box: sign the account work in under Settings › Providers there.");
+    expect(fix).not.toContain("fletch-host provider login");
+  });
 });
 
 describe("hostProvidersNote", () => {

@@ -290,6 +290,16 @@ impl Supervisor {
         token
     }
 
+    /// Whether `agent_id` has a process whose login the API refused past its
+    /// retry (`Agent::refuse_login`): one that can take no message, and that
+    /// only a relaunch on a new login replaces.
+    pub(super) fn login_refused(&self, agent_id: &str) -> bool {
+        self.agents
+            .lock()
+            .get(agent_id)
+            .is_some_and(|agent| agent.login_refused())
+    }
+
     /// Drop a token resolved for a launch that is no longer coming.
     pub(super) fn discard_prefetch(&self, agent_id: &str) {
         self.logins.lock().prefetched.remove(agent_id);
@@ -613,8 +623,10 @@ impl Supervisor {
     /// (`host_login::claude::launch_token`). A rejection of the retry gives up.
     ///
     /// The budget is one retry per attempt, not per agent: giving up clears
-    /// it, so a send after signing in again gets its own refresh and
-    /// relaunch. The turn it gave up on is held again once it has closed
+    /// it, so the relaunch a sign-in or the user's next message starts gets
+    /// its own. Giving up marks the process (`Agent::refuse_login`) before
+    /// this turn closes, so neither the turn-end drain nor a later send
+    /// hands it anything; the turn it gave up on is held again
     /// (`report_login_failure`).
     ///
     /// A turn put back for a login is held the way one never delivered is
@@ -630,11 +642,9 @@ impl Supervisor {
         }
         // A process launched without a host token signed in some other way
         // (an API key in the shell); nothing here can renew it.
-        let Some(expiry) = self
-            .agents
-            .lock()
-            .get(agent_id)
-            .and_then(|agent| agent.login_expires_at_ms())
+        let live = self.agents.lock().get(agent_id).cloned();
+        let Some((agent, expiry)) =
+            live.and_then(|agent| Some((agent.clone(), agent.login_expires_at_ms()?)))
         else {
             return LoginVerdict::Fine;
         };
@@ -642,6 +652,9 @@ impl Supervisor {
             let mut logins = self.logins.lock();
             if !logins.retrying.insert(agent_id.to_string()) {
                 logins.retrying.remove(agent_id);
+                // Before the turn closes: nothing held for the agent, now or
+                // from here on, is delivered to this process.
+                agent.refuse_login();
                 return LoginVerdict::GaveUp;
             }
             logins.rejected.insert(agent_id.to_string(), expiry);
@@ -838,9 +851,9 @@ impl Supervisor {
     /// was handed over and the API refused it, so it is held again, as a
     /// message a launch refused for its login is: whatever brings the session
     /// back on a good login delivers it (`Supervisor::sign_in_ended`, Try
-    /// again), with or without the process this one leaves up. Held only
-    /// now, after the turn's end has drained the queue: put back before it,
-    /// the turn would go straight out again on the same dead token.
+    /// again, the user's next message), with or without the process this
+    /// one leaves up. That process takes nothing meanwhile
+    /// (`Agent::refuse_login`), whenever the turn-end drain gets to run.
     pub(super) fn report_login_failure(
         &self,
         ctx: &Arc<EngineCtx>,

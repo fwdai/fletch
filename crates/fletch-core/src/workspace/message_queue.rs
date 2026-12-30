@@ -5,92 +5,48 @@ use super::*;
 
 impl WorkspaceManager {
     // ── Queued follow-up messages (pending_messages) ─────────────────────
-    // Durable mirror of the in-memory `MessageQueue` (see `message_queue`), so
-    // follow-ups enqueued behind an in-flight turn survive an app restart.
-    // Rows are written on enqueue and dropped once the coalesced batch is
-    // delivered (or the agent is torn down). Unlike `session_user_turns` these
-    // are *un-delivered* messages: once delivered they become a normal turn and
-    // their pending row is deleted.
+    // The stored copy of the in-memory `MessageQueue` (see `message_queue`),
+    // so what an agent is still owed survives an app restart. The queue in
+    // memory is the record; these rows are rewritten from it, whole, after
+    // every change (`Supervisor::change_queue`). Unlike `session_user_turns`
+    // these are *un-delivered* messages: once delivered they are a normal
+    // turn and no longer in the queue, so no longer here.
 
-    /// Persist one queued follow-up for the workspace's current session, at the
-    /// next enqueue seq. Best-effort no-op (`Ok`) when the workspace has no
-    /// session yet — a follow-up is only ever queued behind a live turn, which
-    /// implies a session, so that case is defensive. One row per message: a
-    /// message held again while its earlier row is still there (a delivery's
-    /// cleanup racing the turn's own end) keeps that row.
-    pub fn enqueue_pending_message(
+    /// Make the stored queue of the workspace's current session exactly
+    /// `queue`: its messages in order, each marked with whether the queue is
+    /// stopped. Whole and in one transaction, so the rows are never a mix of
+    /// two states of the queue. A no-op (`Ok`) when the workspace has no
+    /// session yet: a message is only ever held for a session.
+    pub fn store_pending_messages(
         &self,
         workspace_id: &str,
-        msg: &crate::message_queue::PendingMsg,
+        queue: &crate::message_queue::StoredQueue,
     ) -> Result<()> {
         let conn = self.db.lock();
         let Some(sid) = current_session_id(&conn, workspace_id) else {
             return Ok(());
         };
-        let attachments_json = serde_json::to_string(&msg.attachments)
-            .map_err(|e| Error::Other(format!("serialize attachments: {e}")))?;
         let tx = conn.unchecked_transaction()?;
-        let stored: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM pending_messages
-                            WHERE session_id = ?1 AND turn_id = ?2)",
-            [&sid, &msg.turn_id],
-            |r| r.get(0),
-        )?;
-        if stored {
-            return Ok(());
+        tx.execute("DELETE FROM pending_messages WHERE session_id = ?1", [&sid])?;
+        for (seq, msg) in (1_i64..).zip(&queue.messages) {
+            let attachments_json = serde_json::to_string(&msg.attachments)
+                .map_err(|e| Error::Other(format!("serialize attachments: {e}")))?;
+            tx.execute(
+                "INSERT INTO pending_messages
+                    (session_id, seq, turn_id, text, attachments, created_at, parked)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    sid,
+                    seq,
+                    msg.turn_id,
+                    msg.text,
+                    attachments_json,
+                    now_millis(),
+                    queue.parked
+                ],
+            )?;
         }
-        let seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM pending_messages WHERE session_id = ?1",
-            [&sid],
-            |r| r.get(0),
-        )?;
-        tx.execute(
-            "INSERT INTO pending_messages
-                (session_id, seq, turn_id, text, attachments, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
-                sid,
-                seq,
-                msg.turn_id,
-                msg.text,
-                attachments_json,
-                now_millis()
-            ],
-        )?;
         tx.commit()?;
-        Ok(())
-    }
-
-    /// Drop the persisted follow-ups for the workspace's current session that
-    /// were just delivered, keeping only the `keep` ids. Called after a flush:
-    /// `keep` is whatever is still queued in memory (a follow-up that arrived
-    /// during the delivery window), so its row survives while the delivered
-    /// batch — including any coalesced-away rows from a prior failed flush — is
-    /// cleared. `keep` empty ⇒ clear the whole session's queue.
-    pub fn delete_pending_messages_except(
-        &self,
-        workspace_id: &str,
-        keep: &[String],
-    ) -> Result<()> {
-        let conn = self.db.lock();
-        let Some(sid) = current_session_id(&conn, workspace_id) else {
-            return Ok(());
-        };
-        if keep.is_empty() {
-            conn.execute("DELETE FROM pending_messages WHERE session_id = ?1", [&sid])?;
-            return Ok(());
-        }
-        let placeholders = std::iter::repeat("?")
-            .take(keep.len())
-            .collect::<Vec<_>>()
-            .join(",");
-        let sql = format!(
-            "DELETE FROM pending_messages WHERE session_id = ? AND turn_id NOT IN ({placeholders})"
-        );
-        let mut binds: Vec<&str> = Vec::with_capacity(keep.len() + 1);
-        binds.push(sid.as_str());
-        binds.extend(keep.iter().map(String::as_str));
-        conn.execute(&sql, rusqlite::params_from_iter(binds))?;
         Ok(())
     }
 
@@ -104,6 +60,23 @@ impl WorkspaceManager {
         };
         conn.execute("DELETE FROM pending_messages WHERE session_id = ?1", [&sid])?;
         Ok(())
+    }
+
+    /// The workspaces whose stored queue the user stopped, among those
+    /// [`Self::read_all_pending_messages`] reads back.
+    pub fn read_parked_queues(&self) -> Result<Vec<String>> {
+        let conn = self.db.lock();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT s.workspace_id
+             FROM pending_messages p
+             JOIN sessions s ON s.id = p.session_id AND s.superseded_at IS NULL
+             JOIN workspaces w ON w.id = s.workspace_id
+             WHERE w.archived_at IS NULL AND p.parked = 1",
+        )?;
+        let parked = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, rusqlite::Error>>()?;
+        Ok(parked)
     }
 
     /// Every persisted follow-up across all non-archived workspaces, for

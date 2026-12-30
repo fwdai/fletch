@@ -78,7 +78,9 @@ export function SignInNotice({ provider, accountId, title, detail, actions, plac
         <div className="signin-notice-text">
           <span className="signin-notice-title">{title}</span>
           {detail && <span className="signin-notice-detail">{detail}</span>}
-          {remote && <span className="signin-notice-detail">{hostSignInFix(env, provider)}</span>}
+          {remote && (
+            <span className="signin-notice-detail">{hostSignInFix(env, provider, accountId)}</span>
+          )}
         </div>
         {actions}
         {!remote &&

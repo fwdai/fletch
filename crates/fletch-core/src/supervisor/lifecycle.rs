@@ -1766,7 +1766,7 @@ impl Supervisor {
 
     /// Bring `agent_id` back to a process it can work in, and say whether
     /// that took a launch. One with a process is left as it is, unless the
-    /// process rests on a login the API refused (`report_login_failure`): it
+    /// API refused that process's login (`Supervisor::login_refused`): it
     /// can't take a new token, so it is relaunched on its session for one,
     /// and the launch delivers the turn that login gave up on with whatever
     /// else is held. That relaunch reads the login before it stops anything,
@@ -1777,27 +1777,33 @@ impl Supervisor {
         ctx: &Arc<EngineCtx>,
         agent_id: &str,
     ) -> Result<Revived> {
-        if self.agents.lock().contains_key(agent_id) {
-            let record = self.workspace.agent(agent_id)?;
-            if !self.rests_on_sign_in(agent_id, &record) {
-                return Ok(Revived::AlreadyUp);
-            }
-            self.relaunch_with_resume(ctx, agent_id).await?;
-            return Ok(Revived::Launched);
+        let takes_messages = |sup: &Self| {
+            let agents = sup.agents.lock();
+            agents.get(agent_id).map(|agent| !agent.login_refused())
+        };
+        if takes_messages(self) == Some(true) {
+            return Ok(Revived::AlreadyUp);
         }
         // Kept for the launch below, which reads the login itself when this
         // fails.
         let _ = self.prefetch_login(agent_id).await;
         let _lifecycle_guard = self.agent_lifecycle.lock().await;
-        let record = self.workspace.agent(agent_id)?;
-        if self.agents.lock().contains_key(agent_id) {
-            return Ok(Revived::AlreadyUp);
+        // Read again under the lock: a revive ahead of this one may have
+        // brought the process up, or replaced the refused one, meanwhile.
+        match takes_messages(self) {
+            Some(true) => Ok(Revived::AlreadyUp),
+            Some(false) => {
+                self.relaunch_locked(ctx, agent_id).await?;
+                Ok(Revived::Launched)
+            }
+            None => {
+                // Refused here, before the status flips, rather than deep in
+                // the launch (`AgentRecord::launch_session`).
+                self.workspace.agent(agent_id)?.launch_session()?;
+                self.launch(ctx, agent_id, None).await?;
+                Ok(Revived::Launched)
+            }
         }
-        // Refused here, before the status flips, rather than deep in the
-        // launch (`AgentRecord::launch_session`).
-        record.launch_session()?;
-        self.launch(ctx, agent_id, None).await?;
-        Ok(Revived::Launched)
     }
 
     /// Change a session's reasoning effort mid-conversation. Persists the new
@@ -2105,9 +2111,14 @@ impl Supervisor {
         // exits, `apply_exit_if_current` moves it to Idle; codex's
         // per-turn `exec` exits on SIGINT and its `on_turn_exit` handler
         // ends the turn (it emits no `turn.completed` when interrupted).
-        // Mark the stop so the turn-end Idle transition keeps the queue intact
-        // instead of auto-flushing it (A2-A). Cleared when a new turn starts.
+        // Mark the turn as stopped, for how it closes; cleared when it has,
+        // or when a new one starts.
         self.interrupted.lock().insert(agent_id.to_string());
+        // And the queue, so nothing in it is sent until the user sends again
+        // (A2-A: a stop never auto-sends). Stored with the messages, so it
+        // holds with no turn end coming (a message held for a launch that
+        // failed) and after the app is quit.
+        self.park_queue(agent_id);
         // Clone the handle out and interrupt with the `agents` lock released
         // (interrupt writes deny responses over stdin, which can block). An
         // agent not in the map is a silent no-op, as before.
@@ -2156,6 +2167,9 @@ impl Supervisor {
                 // state) run in the checkout, in the machine about to go
                 // down, and one landing after the stop would start it again.
                 self.interrupted.lock().insert(agent_id.clone());
+                // Its follow-ups are held as the user's stop of it holds
+                // them: until the next message, not the next launch.
+                self.park_queue(agent_id);
                 self.set_status(ctx, agent_id, AgentStatus::Idle, None);
             } else if self.rest_launch(ctx, agent_id) {
                 // The turn a held message was owed is not coming from this

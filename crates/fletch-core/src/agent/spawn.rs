@@ -458,6 +458,7 @@ impl Agent {
         Ok(Self::Managed(ManagedAgent {
             session,
             login_expires_at_ms: spec.oauth_token.map(AccessToken::expires_at_ms),
+            login_refused: Default::default(),
         }))
     }
 
@@ -665,6 +666,11 @@ impl Agent {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Result<()> {
+        if self.login_refused() {
+            return Err(Error::Other(
+                "the agent's login was refused; it takes no message".into(),
+            ));
+        }
         match self {
             Self::Managed(a) => a.session.send_user_message(text, attachments),
             Self::PerTurn(a) => a
@@ -680,6 +686,26 @@ impl Agent {
         match self {
             Self::Managed(a) => a.login_expires_at_ms,
             Self::PerTurn(_) => None,
+        }
+    }
+
+    /// The API refused this process's login, and the one refresh-and-retry
+    /// did not help. The process cannot take another token, so from here it
+    /// takes no message ([`Self::send_user_message`] refuses): it is a
+    /// property of this process, and ends with it, when a relaunch replaces
+    /// it.
+    pub fn refuse_login(&self) {
+        if let Self::Managed(a) = self {
+            a.login_refused
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Whether [`Self::refuse_login`] was called on this process.
+    pub fn login_refused(&self) -> bool {
+        match self {
+            Self::Managed(a) => a.login_refused.load(std::sync::atomic::Ordering::SeqCst),
+            Self::PerTurn(_) => false,
         }
     }
 

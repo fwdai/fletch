@@ -389,7 +389,7 @@ impl Supervisor {
     /// (`turn_error::AUTH`), with or without a process: a launch refused for
     /// its login leaves none, a login the API refused mid-session leaves its
     /// process up (`report_login_failure`).
-    pub(super) fn rests_on_sign_in(&self, agent_id: &str, record: &AgentRecord) -> bool {
+    fn rests_on_sign_in(&self, agent_id: &str, record: &AgentRecord) -> bool {
         let status = self.effective_status(agent_id, record);
         super::turn_error::error_kind(&status, record.last_error.as_deref())
             == Some(super::turn_error::AUTH)

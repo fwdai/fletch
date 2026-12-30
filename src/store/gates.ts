@@ -457,8 +457,20 @@ export const fixFor = (p: HostProvider): string =>
 /** How `providerId` is signed in on `env`, a paired host, as a sentence. For
  *  a notice about an agent the host itself could not sign in: said even when
  *  the host's last `host_providers` answer reads otherwise or lists nothing,
- *  since that answer is from the handshake and the failure is from now. */
-export function hostSignInFix(env: EnvironmentEntry, providerId: string): string {
+ *  since that answer is from the handshake and the failure is from now.
+ *
+ *  `accountId` is a managed account, when the notice is about one. Those are
+ *  made and signed in under Settings › Providers of the Fletch that runs the
+ *  host; `fletch-host provider login` signs in the provider's own default
+ *  login and would leave the account as it is. */
+export function hostSignInFix(
+  env: EnvironmentEntry,
+  providerId: string,
+  accountId?: string,
+): string {
+  if (accountId) {
+    return `On ${env.name}: sign the account ${accountId} in under Settings › Providers there.`;
+  }
   const row = env.providers?.find((p) => p.id === providerId);
   return `On ${env.name}: ${row ? fixFor(row) : "sign it in there"}.`;
 }

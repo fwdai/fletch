@@ -10,7 +10,7 @@ use crate::agent::injection_mode;
 use crate::error::{Error, Result};
 use crate::host::EngineCtx;
 use crate::managed_session::ToolUseBehavior;
-use crate::message_queue::{decide_delivery, Delivery, PendingMsg};
+use crate::message_queue::{decide_delivery, Delivery, MessageQueue, PendingMsg};
 use crate::workspace::{AgentRecord, AgentStatus};
 
 use super::events::{emit_task, emit_turn_sent, emit_turn_started};
@@ -154,9 +154,9 @@ impl Supervisor {
             text: text.to_string(),
             attachments: attachments.to_vec(),
         };
-        // Whatever an earlier stop holds back goes out with this message, or
-        // at the boundary this one waits for: sending again is the release.
-        self.message_queue.lock().unpark(agent_id);
+        // Sending again ends an earlier stop: whatever it holds back goes
+        // out with this message, or at the boundary this one waits for.
+        self.change_queue(agent_id, |queue| queue.unpark(agent_id));
 
         // Announce the message to every client before delivering it. The one
         // that sent it already shows an optimistic bubble and dedupes on
@@ -275,8 +275,10 @@ impl Supervisor {
     }
 
     /// Whether a *held* message needs its session revived before anything can
-    /// deliver it. True only when no live process exists **and** nothing is
-    /// already on its way to producing one:
+    /// deliver it. True when the live process cannot take a message (its
+    /// login was refused, `Supervisor::login_refused`: the revive relaunches
+    /// it on a new one), and otherwise only when no live process exists
+    /// **and** nothing is already on its way to producing one:
     ///
     /// - a `Spawning` agent is excluded — its own `start_process` drains the
     ///   queue when the process comes up (see `start_process`), and reviving
@@ -294,8 +296,8 @@ impl Supervisor {
         if matches!(self.live_status(agent_id), Some(AgentStatus::Spawning)) {
             return false;
         }
-        if self.agents.lock().contains_key(agent_id) {
-            return false;
+        if let Some(agent) = self.agents.lock().get(agent_id) {
+            return agent.login_refused();
         }
         match self.workspace.agent(agent_id) {
             Ok(record) => !self.deleting_projects.lock().contains(&record.project_id),
@@ -473,50 +475,69 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Enqueue a follow-up both in memory (the live queue) and in the durable
-    /// mirror, so it survives a crash/restart. The persist is best-effort: a DB
-    /// hiccup is logged but never blocks the in-memory delivery, which is the
-    /// hot path. The persisted row is dropped once the message is delivered
-    /// (see `flush_queued`) or the agent is torn down (see `detach_runtime`).
-    ///
-    /// The DB write and the in-memory enqueue are done under one hold of the
-    /// queue lock so they land as a unit. Otherwise a concurrent
-    /// `flush_queued` cleanup could observe the persisted row (written first)
-    /// but not yet the queue entry, and its delete-except-still-queued pass
-    /// would delete the row — losing the message on a restart before delivery.
-    /// Lock order is always queue → db (`WorkspaceManager` only ever takes the
-    /// db lock and never calls back into the queue), so nesting the db lock
-    /// under the queue lock here cannot deadlock.
-    fn persist_and_enqueue(&self, agent_id: &str, msg: PendingMsg) {
+    /// Change `agent_id`'s queue, and store what it then holds. Every change
+    /// to a queue goes through here, so the stored copy is always the queue
+    /// as it is: its order, its merged messages, whether the user stopped it
+    /// (`MessageQueue::stored`). The change and the write happen under one
+    /// hold of the queue lock, so two changes are stored in the order they
+    /// were made. Lock order is always queue → db (`WorkspaceManager` only
+    /// ever takes the db lock and never calls back into the queue). Nothing
+    /// is written when the change left what is stored as it was. The write
+    /// is best-effort: a database hiccup is logged and the queue in memory,
+    /// which is what delivers, is unaffected.
+    pub(super) fn change_queue<R>(
+        &self,
+        agent_id: &str,
+        change: impl FnOnce(&mut MessageQueue) -> R,
+    ) -> R {
         let mut queue = self.message_queue.lock();
-        if let Err(e) = self.workspace.enqueue_pending_message(agent_id, &msg) {
-            tracing::warn!(error = %e, agent_id, "persist queued follow-up failed");
+        let before = queue.stored(agent_id);
+        let out = change(&mut queue);
+        let after = queue.stored(agent_id);
+        if after != before {
+            if let Err(e) = self.workspace.store_pending_messages(agent_id, &after) {
+                tracing::warn!(error = %e, agent_id, "storing the agent's queued messages failed");
+            }
         }
-        queue.enqueue(agent_id, msg);
+        out
+    }
+
+    /// Hold a message at the back of the agent's queue.
+    fn persist_and_enqueue(&self, agent_id: &str, msg: PendingMsg) {
+        self.change_queue(agent_id, |queue| queue.enqueue(agent_id, msg));
     }
 
     /// Hold a message that was delivered and has to go out again (the login
     /// its turn ran on was refused, or its quota spent), at the head of the
-    /// queue and in the durable mirror like any held message: the session may
-    /// come back on a good login long after this process, or this run of the
-    /// app, is gone. Its row is written after whatever is already stored, so
-    /// across a restart it follows messages queued before it.
+    /// queue like the first of the held messages it is: the session may come
+    /// back on a good login long after this process, or this run of the app,
+    /// is gone.
     pub(super) fn hold_again(&self, agent_id: &str, msg: PendingMsg) {
-        let mut queue = self.message_queue.lock();
-        if let Err(e) = self.workspace.enqueue_pending_message(agent_id, &msg) {
-            tracing::warn!(error = %e, agent_id, "persist a message held again failed");
-        }
-        queue.requeue_front(agent_id, msg);
+        self.change_queue(agent_id, |queue| queue.requeue_front(agent_id, msg));
     }
 
-    /// Reload queued follow-ups persisted by a previous run into the live
-    /// in-memory queue. Called once at startup, before any send. Rehydrated
-    /// messages sit idle until the user's next interaction, which routes through
-    /// `Delivery::FlushNow` and delivers them coalesced (the existing
-    /// idle-with-leftovers path) — no process is auto-spawned here.
+    /// The user stopped `agent_id`: nothing in its queue goes out until they
+    /// send again (`MessageQueue::park`).
+    pub(super) fn park_queue(&self, agent_id: &str) {
+        self.change_queue(agent_id, |queue| queue.park(agent_id));
+    }
+
+    /// Reload the queues stored by a previous run into the live in-memory
+    /// queue, each as it was: in order, and stopped if the user had stopped
+    /// it. Called once at startup, before any send. No process is started
+    /// here: a reloaded message goes out with the user's next message
+    /// (`Delivery::FlushNow`) or, unless it is stopped, with whatever next
+    /// brings its session's process up (`keep_process`).
     pub fn rehydrate_pending_messages(&self) {
-        let pending = match self.workspace.read_all_pending_messages() {
-            Ok(p) => p,
+        let stored = self
+            .workspace
+            .read_all_pending_messages()
+            .and_then(|pending| {
+                let parked = self.workspace.read_parked_queues()?;
+                Ok((pending, parked))
+            });
+        let (pending, parked) = match stored {
+            Ok(stored) => stored,
             Err(e) => {
                 tracing::warn!(error = %e, "rehydrate queued follow-ups failed");
                 return;
@@ -530,8 +551,12 @@ impl Supervisor {
         for (agent_id, msg) in pending {
             queue.enqueue(&agent_id, msg);
         }
+        for agent_id in &parked {
+            queue.park(agent_id);
+        }
         tracing::info!(
             count,
+            stopped = parked.len(),
             "rehydrated queued follow-up messages from a prior run"
         );
     }
@@ -679,10 +704,16 @@ async fn deliver_as_turn(
 /// `session_user_turns` row (the coalesced message's `turn_id`), so the matcher
 /// stays 1→1 with the one transcript record the turn produces.
 ///
-/// Returns `true` only when delivery failed and the follow-ups were re-queued
-/// (still held for a later boundary); `false` when they were delivered as a
-/// turn or the queue was already empty (drained elsewhere). Callers reporting a
-/// "queued" state to the frontend key off this so the badge tracks reality.
+/// Returns `true` when the follow-ups are still held for a later boundary:
+/// delivery failed and they were re-queued, or the agent's process cannot
+/// take them (`Supervisor::login_refused`). `false` when they were delivered
+/// as a turn or the queue was already empty (drained elsewhere). Callers
+/// reporting a "queued" state to the frontend key off this so the badge
+/// tracks reality.
+///
+/// The messages are in flight from the drain until the delivery is known to
+/// have gone through or not (`MessageQueue::drain_coalesced`), and stay in
+/// the stored queue through it, so a crash mid-delivery loses nothing.
 ///
 /// The caller holds the agent's delivery lock (`Supervisor::delivery_locks`).
 pub(super) async fn flush_queued(
@@ -695,16 +726,33 @@ pub(super) async fn flush_queued(
     // (`Supervisor::open_route`). Refused when one already holds the agent; the
     // follow-ups stay queued for the archive to dispose of as its trigger allows.
     let _route = sup.open_route(agent_id)?;
-    let (coalesced, count) = {
-        let mut queue = sup.message_queue.lock();
+    // Nothing is taken out of the queue for a process that takes no message
+    // (`Agent::refuse_login`): what is held waits there for the relaunch
+    // that follows the sign-in (`Supervisor::revive`). Nor out of a queue the
+    // user stopped, read under the same hold of the queue lock as the drain:
+    // a stop that lands while this flush waited for its turn still holds.
+    let refused = sup.login_refused(agent_id);
+    let drained = sup.change_queue(agent_id, |queue| {
+        if refused || queue.is_parked(agent_id) {
+            return None;
+        }
         let members = queue.turn_ids(agent_id);
-        let Some(coalesced) = queue.drain_coalesced(agent_id) else {
-            return Ok(false);
-        };
+        let coalesced = queue.drain_coalesced(agent_id)?;
         if members.len() > 1 {
             supersede_member_turns(sup, agent_id, &coalesced, &members);
         }
-        (coalesced, members.len())
+        Some((coalesced, members.len()))
+    });
+    let Some((coalesced, count)) = drained else {
+        return Ok(!sup.message_queue.lock().is_empty(agent_id));
+    };
+    // Until the agent has it, the message goes back to the head of the queue
+    // however this delivery ends: failed, or dropped part-way (a paired
+    // device's send is cancelled when its connection goes).
+    let mut in_flight = InFlight {
+        sup: sup.as_ref(),
+        agent_id,
+        msg: Some(coalesced.clone()),
     };
     // The follow-ups' turn is owed from here, where they start on their way,
     // not from the far side of the checkpoint. A no-op for a message held
@@ -718,38 +766,35 @@ pub(super) async fn flush_queued(
         );
     }
     if let Err(e) = deliver_as_turn(sup, ctx, agent_id, &coalesced).await {
-        // Delivery raced with teardown/respawn (e.g. AgentNotFound). Put the
-        // follow-ups back rather than dropping them; a later boundary or the
-        // post-respawn flush retries. Re-queue at the front to preserve order.
-        // The persisted rows are left intact (we only clear on success), so the
-        // retry — or a restart before it — still has them.
+        // Delivery raced with teardown/respawn (e.g. AgentNotFound). The
+        // follow-ups go back rather than being dropped; a later boundary or
+        // the post-respawn flush retries.
         tracing::warn!(error = %e, agent_id, "flush delivery failed; re-queueing follow-ups");
-        sup.message_queue.lock().requeue_front(agent_id, coalesced);
         return Ok(true);
     }
-    // Delivered as a turn (now durable in `session_user_turns`), so drop the
-    // pending rows we just delivered. Keep only what is still queued in memory
-    // — a follow-up that arrived during the delivery window — so it survives to
-    // its own flush. This also clears any rows coalesced away by a prior failed
-    // flush, leaving no orphans behind.
-    //
-    // Snapshot `keep` and run the delete under a single hold of the queue lock,
-    // so a concurrent `persist_and_enqueue` (which writes its row and queue
-    // entry under the same lock) is fully ordered before or after this pass —
-    // never half-visible. Without the shared lock, a row written but not yet
-    // queued would be absent from `keep` and wrongly deleted. Lock order is
-    // queue → db throughout (see `persist_and_enqueue`), so this can't deadlock.
-    {
-        let queue = sup.message_queue.lock();
-        let keep = queue.turn_ids(agent_id);
-        if let Err(e) = sup
-            .workspace
-            .delete_pending_messages_except(agent_id, &keep)
-        {
-            tracing::warn!(error = %e, agent_id, "clear delivered pending follow-ups failed");
+    // Delivered as a turn (now durable in `session_user_turns`), so no longer
+    // owed. What was queued during the delivery window stays, for its own
+    // flush.
+    in_flight.msg = None;
+    sup.change_queue(agent_id, |queue| queue.delivered(agent_id));
+    Ok(false)
+}
+
+/// The message a flush took out of the queue, on its way to the agent. Put
+/// back at the head of the queue when dropped still holding it
+/// (`Supervisor::hold_again`).
+struct InFlight<'a> {
+    sup: &'a Supervisor,
+    agent_id: &'a str,
+    msg: Option<PendingMsg>,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if let Some(msg) = self.msg.take() {
+            self.sup.hold_again(self.agent_id, msg);
         }
     }
-    Ok(false)
 }
 
 /// Make the coalesced message the one turn its members became. Each member
@@ -803,12 +848,14 @@ fn names_granted_folder(record: &AgentRecord, attachments: &[String]) -> bool {
 ///    set at this point — `transition_active` calls us synchronously right after
 ///    `drain_pending_respawn`, before its spawned task clears it.
 /// 2. A user stop converges on this same Idle (the dying process emits its
-///    result), so when the interrupt flag is set we clear it and keep the queue
-///    intact (A2-A: stop never auto-sends). The stop then stays with the
-///    messages it held (`MessageQueue::park`): this is not the only boundary
-///    that would deliver them (a process coming up, a second recovery of the
-///    same session), and each of those finds them parked until the user
-///    sends again (`route_user_message`).
+///    result). Its mark on the turn is cleared here, and the queue it
+///    stopped is left intact (A2-A: stop never auto-sends): the stop is the
+///    queue's own mark, made when the user stopped (`MessageQueue::park`),
+///    so this and every other boundary that would deliver (a process coming
+///    up, a second recovery of the same session) finds the messages parked
+///    until the user sends again (`route_user_message`). A message sent
+///    after the stop, while its turn was still ending, ended the stop and
+///    goes out here with what was held.
 ///
 /// Spawns the flush because `transition_active` holds only `&Supervisor`, and
 /// the delivery needs an owned `Arc` (recovered from the engine ctx, like
@@ -817,18 +864,17 @@ pub(super) fn drain_message_queue(sup: &Supervisor, ctx: &Arc<EngineCtx>, agent_
     if sup.respawn_pending.lock().contains(agent_id) {
         return;
     }
-    if sup.interrupted.lock().remove(agent_id) {
-        sup.message_queue.lock().park(agent_id);
-        // Stopped while a message was held for a process still coming up: its
-        // turn is not coming either.
-        sup.settle_turn(ctx, agent_id);
-        return;
-    }
+    // The stop's mark on the turn that just ended is spent here. What it
+    // holds back is the queue's own to say (`MessageQueue::park`).
+    let stopped = sup.interrupted.lock().remove(agent_id);
     let (held, parked) = {
         let queue = sup.message_queue.lock();
         (!queue.is_empty(agent_id), queue.is_parked(agent_id))
     };
-    if parked {
+    if parked || (stopped && !held) {
+        // No delivery is coming for a turn left open: its message is
+        // stopped, or was stopped while held for a process still coming up.
+        sup.settle_turn(ctx, agent_id);
         return;
     }
     // Nothing held and no turn open: the common turn end, with nothing to do.
@@ -1009,6 +1055,26 @@ mod tests {
             .insert("yosemite".to_string(), AgentStatus::Idle);
 
         assert!(sup.needs_revive("yosemite"));
+    }
+
+    /// A live process takes a held message itself, unless its login was
+    /// refused: that one takes nothing, and only the relaunch a revive makes
+    /// gives the session a process that does.
+    #[test]
+    fn a_live_process_asks_for_a_revive_only_once_its_login_is_refused() {
+        let td = tempfile::tempdir().unwrap();
+        let sup = test_supervisor();
+        let mut record = record_with_status("yosemite", AgentStatus::Idle);
+        sup.workspace.add_agent(&mut record).unwrap();
+        let process = Arc::new(Agent::idle_process(td.path(), Some(1)));
+        sup.agents.lock().insert("yosemite".into(), process.clone());
+        assert!(!sup.needs_revive("yosemite"));
+
+        process.refuse_login();
+
+        assert!(sup.needs_revive("yosemite"));
+        let refused = process.send_user_message("hello", &[], None, None);
+        assert!(refused.is_err(), "and takes no message meanwhile");
     }
 
     /// A spawn already in flight owns the delivery — `start_process` drains the
@@ -1526,6 +1592,7 @@ mod tests {
         sup.persist_and_enqueue("yosemite", msg("t-next", "the follow-up"));
         if stopped {
             sup.interrupted.lock().insert("yosemite".into());
+            sup.park_queue("yosemite");
         }
 
         sup.respawn_agent_preserving_session(&ctx, "yosemite")
@@ -1559,6 +1626,133 @@ mod tests {
         let handed = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(!handed.contains("the follow-up"), "{handed}");
         assert_eq!(sup.message_queue.lock().turn_ids("yosemite"), ["t-next"]);
+    }
+
+    /// A per-turn agent mid-turn, with a follow-up already queued behind
+    /// the turn, and the file its process appends what it is handed to. The
+    /// process outlives an interrupt, as an agent's does: a stop ends the
+    /// turn, not the session.
+    async fn mid_turn_with_a_follow_up(
+        dir: &std::path::Path,
+        ctx: &Arc<EngineCtx>,
+    ) -> (Arc<Supervisor>, std::path::PathBuf) {
+        let checkout = committed_repo(dir, "repo").await;
+        let sup = Arc::new(test_supervisor());
+        ctx.set_supervisor(sup.clone());
+        let mut record = record_in_checkouts(&sup, "yosemite", std::slice::from_ref(&checkout));
+        record.provider = "opencode".into();
+        sup.workspace.add_agent(&mut record).unwrap();
+        let log = dir.join("handed.log");
+        let process = Agent::over_process(
+            std::path::Path::new("/bin/sh"),
+            &[
+                "-c".to_string(),
+                format!("trap '' INT; cat >> '{}'", log.display()),
+            ],
+            dir,
+            None,
+            |_| {},
+        );
+        sup.agents
+            .lock()
+            .insert("yosemite".into(), Arc::new(process));
+        // Up, and past the point where an interrupt would end it: it has
+        // written the handshake its session opens with.
+        handed(&log, "initialize", 1).await;
+        sup.statuses
+            .lock()
+            .insert("yosemite".into(), AgentStatus::Idle);
+        mark_user_turn_started(&sup, ctx, "yosemite", None);
+        let held = sup
+            .clone()
+            .send_user_message(ctx, "yosemite", FIRST, "sent before the stop", &[])
+            .await;
+        assert!(held.unwrap(), "queued behind the running turn");
+        (sup, log)
+    }
+
+    /// A stop holds the follow-ups queued behind the turn it ends: the turn's
+    /// end sends nothing.
+    #[tokio::test]
+    async fn a_stop_holds_the_follow_ups_at_the_turns_end() {
+        let td = tempfile::tempdir().unwrap();
+        let (ctx, _sink, _dir) = crate::host::ctx::test_ctx();
+        let (sup, log) = mid_turn_with_a_follow_up(td.path(), &ctx).await;
+
+        sup.clone()
+            .stop_agent(ctx.clone(), "yosemite")
+            .await
+            .unwrap();
+        transition_active(&sup, &ctx, "yosemite", AgentStatus::Idle);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        let handed = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(!handed.contains("sent before the stop"), "{handed}");
+        assert_eq!(sup.message_queue.lock().turn_ids("yosemite"), [FIRST]);
+        assert!(sup.message_queue.lock().is_parked("yosemite"));
+    }
+
+    /// A message sent after the stop, while the stopped turn is still
+    /// ending, is the user sending again: it ends the stop, and the turn's
+    /// end delivers it with what the stop held, in send order.
+    #[tokio::test]
+    async fn a_message_sent_after_a_stop_goes_out_at_the_stopped_turns_end() {
+        let td = tempfile::tempdir().unwrap();
+        let (ctx, _sink, _dir) = crate::host::ctx::test_ctx();
+        let (sup, log) = mid_turn_with_a_follow_up(td.path(), &ctx).await;
+
+        sup.clone()
+            .stop_agent(ctx.clone(), "yosemite")
+            .await
+            .unwrap();
+        let held = sup
+            .clone()
+            .send_user_message(&ctx, "yosemite", SECOND, "sent after the stop", &[])
+            .await;
+        assert!(held.unwrap(), "the stopped turn is still ending");
+        transition_active(&sup, &ctx, "yosemite", AgentStatus::Idle);
+
+        assert_eq!(handed(&log, "sent after the stop", 1).await, 1);
+        let all = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(all.matches("sent before the stop").count(), 1);
+        assert!(all.find("sent before the stop") < all.find("sent after the stop"));
+        assert!(sup.message_queue.lock().is_empty("yosemite"));
+        assert!(sup
+            .workspace
+            .read_all_pending_messages()
+            .unwrap()
+            .is_empty());
+    }
+
+    /// A flush dropped part-way (the send of a paired device whose
+    /// connection went) has not delivered: its message is back at the head
+    /// of the queue, held and stored once, and the next flush sends it.
+    #[tokio::test]
+    async fn a_flush_dropped_before_the_hand_off_puts_its_message_back() {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, _) = idle_agent_in(td.path()).await;
+        let (ctx, _sink, _dir) = crate::host::ctx::test_ctx();
+        live_process(&sup, td.path());
+        sup.persist_and_enqueue("yosemite", msg(FIRST, "first"));
+
+        // Dropped at its first wait, the checkpoint's git.
+        let dropped = tokio::time::timeout(
+            std::time::Duration::ZERO,
+            flush_queued(&sup, &ctx, "yosemite"),
+        );
+        assert!(dropped.await.is_err(), "not run to its end");
+
+        let held = [msg(FIRST, "first")];
+        assert_eq!(sup.message_queue.lock().turn_ids("yosemite"), [FIRST]);
+        assert_eq!(sup.message_queue.lock().stored("yosemite").messages, held);
+        assert_eq!(sup.workspace.read_all_pending_messages().unwrap().len(), 1);
+
+        assert!(!flush_queued(&sup, &ctx, "yosemite").await.unwrap(), "sent");
+        assert!(sup
+            .workspace
+            .read_all_pending_messages()
+            .unwrap()
+            .is_empty());
     }
 
     // ── turn outcomes ─────────────────────────────────────────────────────
@@ -2004,6 +2198,62 @@ mod tests {
             rows(&sup),
             [(SECOND.to_string(), "first\n\nsecond".to_string())]
         );
+    }
+
+    /// What is stored is the queue as it stands, whatever it went through:
+    /// follow-ups merged for a delivery that then failed are stored as the
+    /// one message they became, text and attachments whole, ahead of what
+    /// was sent since. The app started again holds exactly that.
+    #[tokio::test]
+    async fn the_stored_queue_is_the_queue_after_a_failed_coalesced_flush() {
+        const THIRD: &str = "0a1b2c3d-0000-4000-8000-000000000003";
+        let td = tempfile::tempdir().unwrap();
+        let (sup, _) = idle_agent_in(td.path()).await;
+        let (ctx, _sink, _dir) = crate::host::ctx::test_ctx();
+        let with = |turn_id: &str, text: &str, files: &[&str]| PendingMsg {
+            turn_id: turn_id.into(),
+            text: text.into(),
+            attachments: files.iter().map(|f| f.to_string()).collect(),
+        };
+        sup.persist_and_enqueue("yosemite", with(FIRST, "first", &["/a.png"]));
+        sup.persist_and_enqueue("yosemite", with(SECOND, "second", &["/b.png"]));
+
+        // No process: the merged message comes back to the head of the queue.
+        assert!(flush_queued(&sup, &ctx, "yosemite").await.unwrap(), "held");
+        sup.persist_and_enqueue("yosemite", with(THIRD, "third", &["/c.png"]));
+
+        let held = [
+            with(SECOND, "first\n\nsecond", &["/a.png", "/b.png"]),
+            with(THIRD, "third", &["/c.png"]),
+        ];
+        assert_eq!(sup.message_queue.lock().stored("yosemite").messages, held);
+        let restarted = Supervisor::new(sup.workspace.clone());
+        restarted.rehydrate_pending_messages();
+        assert_eq!(
+            restarted.message_queue.lock().stored("yosemite").messages,
+            held
+        );
+    }
+
+    /// A message stays stored while it is on its way to the agent, and is
+    /// gone from the store once the agent has it.
+    #[tokio::test]
+    async fn a_message_is_stored_until_the_agent_has_it() {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, _) = idle_agent_in(td.path()).await;
+        let (ctx, _sink, _dir) = crate::host::ctx::test_ctx();
+        let stored = |sup: &Supervisor| sup.workspace.read_all_pending_messages().unwrap();
+        sup.persist_and_enqueue("yosemite", msg(FIRST, "first"));
+
+        let taken = sup.change_queue("yosemite", |queue| queue.drain_coalesced("yosemite"));
+        assert_eq!(taken, Some(msg(FIRST, "first")));
+        assert_eq!(stored(&sup).len(), 1, "taken for a delivery, still owed");
+        sup.hold_again("yosemite", msg(FIRST, "first"));
+        assert_eq!(stored(&sup).len(), 1, "put back, stored once");
+
+        live_process(&sup, td.path());
+        assert!(!flush_queued(&sup, &ctx, "yosemite").await.unwrap(), "sent");
+        assert!(stored(&sup).is_empty());
     }
 
     #[tokio::test]

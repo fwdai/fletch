@@ -518,7 +518,7 @@ impl WorkspaceManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message_queue::PendingMsg;
+    use crate::message_queue::{PendingMsg, StoredQueue};
     use crate::workspace::tests::{
         agent, concat, exchange, history, history_turns, inherited, owned, seed_repo, session_of,
         test_db,
@@ -551,19 +551,24 @@ mod tests {
         }
     }
 
-    fn queued(turn_id: &str) -> PendingMsg {
-        PendingMsg {
-            turn_id: turn_id.into(),
-            text: "later".into(),
-            attachments: vec![],
-        }
+    /// The stored queue of `a`: one message, not stopped.
+    fn hold(wm: &WorkspaceManager, turn_id: &str) {
+        let queue = StoredQueue {
+            parked: false,
+            messages: vec![PendingMsg {
+                turn_id: turn_id.into(),
+                text: "later".into(),
+                attachments: vec![],
+            }],
+        };
+        wm.store_pending_messages("a", &queue).unwrap();
     }
 
     /// A turn of `a` in flight, with a follow-up queued behind it.
     fn busy(wm: &WorkspaceManager) {
         wm.insert_user_turn("a", "a3", "charlie", &[]).unwrap();
         wm.mark_user_turn_started("a3", 1).unwrap();
-        wm.enqueue_pending_message("a", &queued("q1")).unwrap();
+        hold(wm, "q1");
     }
 
     fn ended_at(wm: &WorkspaceManager, turn_id: &str) -> Option<i64> {
@@ -663,7 +668,7 @@ mod tests {
         // Every write goes to the new session.
         exchange(&wm, "a", "n1", "delta");
         wm.update_agent_effort("a", Some("low")).unwrap();
-        wm.enqueue_pending_message("a", &queued("q2")).unwrap();
+        hold(&wm, "q2");
         assert_eq!(
             history(&wm, "a"),
             concat(&[inherited(&["a1-u", "a1-a"]), owned(&["n1-u", "n1-a"])])

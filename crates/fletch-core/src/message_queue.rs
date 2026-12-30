@@ -25,9 +25,9 @@
 //!
 //! This module is **pure**: it owns the per-agent queue and the coalescing /
 //! decision logic, but performs no I/O. The supervisor executes the chosen
-//! [`Delivery`] (stdin write, DB persist, process spawn). Queued messages live
-//! only in memory — if the app exits mid-turn the turn itself is aborted, so
-//! dropping its queued follow-ups is consistent.
+//! [`Delivery`] (stdin write, DB persist, process spawn), and stores a copy
+//! of an agent's queue after every change to it ([`MessageQueue::stored`]), so
+//! what is held survives the app.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -92,10 +92,24 @@ pub fn decide_delivery(
     }
 }
 
-/// In-memory per-agent FIFO of follow-up messages awaiting delivery.
+/// What the durable mirror of one agent's queue holds: see
+/// [`MessageQueue::stored`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredQueue {
+    pub parked: bool,
+    pub messages: Vec<PendingMsg>,
+}
+
+/// In-memory per-agent FIFO of follow-up messages awaiting delivery. It is
+/// the one record of what an agent is still owed: the database holds a copy
+/// written from it after every change ([`Self::stored`]), never a second
+/// account kept in step by hand.
 #[derive(Default)]
 pub struct MessageQueue {
     by_agent: HashMap<String, VecDeque<PendingMsg>>,
+    /// The message taken for a delivery that has not been confirmed yet
+    /// ([`Self::drain_coalesced`]). Still owed until it is, so still stored.
+    in_flight: HashMap<String, PendingMsg>,
     /// Agents whose queued messages the user stopped ([`Self::park`]).
     parked: HashSet<String>,
 }
@@ -112,25 +126,34 @@ impl MessageQueue {
             .push_back(msg);
     }
 
-    /// Put a message back at the *front* of the queue — used when a flush failed
-    /// to deliver (raced with teardown/respawn), so it stays ahead of anything
-    /// queued since and the original send order is preserved.
+    /// Put a message back at the *front* of the queue: one whose delivery
+    /// failed (raced with teardown/respawn), or one that was delivered and
+    /// has to go out again. It stays ahead of anything queued since, so the
+    /// original send order is preserved. If it is the message still in
+    /// flight, this is where that delivery ends.
     pub fn requeue_front(&mut self, agent_id: &str, msg: PendingMsg) {
+        if self
+            .in_flight
+            .get(agent_id)
+            .is_some_and(|m| m.turn_id == msg.turn_id)
+        {
+            self.in_flight.remove(agent_id);
+        }
         self.by_agent
             .entry(agent_id.to_string())
             .or_default()
             .push_front(msg);
     }
 
-    /// Hold what is queued for an agent until the user sends again: they
-    /// stopped it, and a stop never sends on its own. Kept on the queue, not
-    /// on whoever read the stop, so every later boundary that would deliver
-    /// (a turn's end, a process coming up, a second recovery of the same
-    /// session) finds the messages still held. Nothing to hold, nothing kept.
+    /// The user stopped the agent: nothing in its queue goes out until they
+    /// send again ([`Self::unpark`]), and a stop never sends on its own. The
+    /// mark is the queue's, not that of whoever read the stop, so every
+    /// boundary that would deliver (a turn's end, a process coming up, a
+    /// second recovery of the same session, the app started again) finds the
+    /// messages held. It covers what is put back after it too: a stopped
+    /// turn returned to the queue is as stopped as one that was in it.
     pub fn park(&mut self, agent_id: &str) {
-        if !self.is_empty(agent_id) {
-            self.parked.insert(agent_id.to_string());
-        }
+        self.parked.insert(agent_id.to_string());
     }
 
     /// The user sent again: what [`Self::park`] held goes out with it.
@@ -138,7 +161,8 @@ impl MessageQueue {
         self.parked.remove(agent_id);
     }
 
-    /// Whether the agent's queued messages wait for the user's next send.
+    /// Whether the agent has queued messages that wait for the user's next
+    /// send.
     pub fn is_parked(&self, agent_id: &str) -> bool {
         self.parked.contains(agent_id) && !self.is_empty(agent_id)
     }
@@ -153,32 +177,58 @@ impl MessageQueue {
         self.by_agent.get(agent_id).map_or(0, VecDeque::len)
     }
 
-    /// The `turn_id`s currently queued for an agent, in FIFO order. Used by the
-    /// durable mirror: after a flush delivers, the supervisor deletes every
-    /// persisted row *except* these, so a follow-up that arrived during the
-    /// delivery window (still queued here) keeps its row (see
-    /// `WorkspaceManager::delete_pending_messages_except`).
+    /// The `turn_id`s currently queued for an agent, in FIFO order.
     pub fn turn_ids(&self, agent_id: &str) -> Vec<String> {
         self.by_agent
             .get(agent_id)
             .map_or_else(Vec::new, |q| q.iter().map(|m| m.turn_id.clone()).collect())
     }
 
-    /// Remove and return all queued messages for an agent, coalesced into a
-    /// single [`PendingMsg`]. `None` if nothing was queued.
+    /// Take all queued messages for an agent for one delivery, coalesced into
+    /// a single [`PendingMsg`]. `None` if nothing was queued. The message is
+    /// in flight from here until the caller says how the delivery went:
+    /// [`Self::delivered`], or [`Self::requeue_front`] with it.
     pub fn drain_coalesced(&mut self, agent_id: &str) -> Option<PendingMsg> {
-        self.parked.remove(agent_id);
         let q = self.by_agent.get_mut(agent_id)?;
         if q.is_empty() {
             return None;
         }
         let msgs: Vec<PendingMsg> = q.drain(..).collect();
-        Some(coalesce(msgs))
+        let coalesced = coalesce(msgs);
+        self.in_flight
+            .insert(agent_id.to_string(), coalesced.clone());
+        Some(coalesced)
+    }
+
+    /// The message taken by [`Self::drain_coalesced`] reached the agent: it
+    /// is a turn now, and no longer owed.
+    pub fn delivered(&mut self, agent_id: &str) {
+        self.in_flight.remove(agent_id);
+    }
+
+    /// Everything the agent is still owed, in the order it goes out: the
+    /// message in flight, then the queue; and whether the user stopped it.
+    /// This is what the durable mirror holds for the agent, whole
+    /// (`WorkspaceManager::store_pending_messages`), so a restart brings the
+    /// queue back as it was: same order, same text, still stopped.
+    pub fn stored(&self, agent_id: &str) -> StoredQueue {
+        let messages = self
+            .in_flight
+            .get(agent_id)
+            .into_iter()
+            .chain(self.by_agent.get(agent_id).into_iter().flatten())
+            .cloned()
+            .collect();
+        StoredQueue {
+            parked: self.is_parked(agent_id),
+            messages,
+        }
     }
 
     /// Drop every queued message for an agent (teardown / archive).
     pub fn clear(&mut self, agent_id: &str) {
         self.parked.remove(agent_id);
+        self.in_flight.remove(agent_id);
         self.by_agent.remove(agent_id);
     }
 }
@@ -333,27 +383,77 @@ mod tests {
         assert_eq!(out.text, "first\n\nsecond\n\nqueued after the failed flush");
     }
 
-    /// A stop holds what is queued, across any number of looks at it, until
-    /// the messages go out; then it is spent, for messages queued later.
+    /// A stop holds what is queued, across any number of looks at it, and
+    /// what is put back after it, until the user sends again.
     #[test]
-    fn parked_messages_stay_held_until_they_go_out() {
+    fn a_stop_holds_the_queue_until_the_user_sends_again() {
         let mut q = MessageQueue::new();
         q.park("a");
-        assert!(!q.is_parked("a"), "nothing queued, nothing to hold");
-
-        q.enqueue("a", msg("t1", "stopped", &[]));
-        q.park("a");
-        assert!(q.is_parked("a"));
-        q.requeue_front("a", msg("t0", "put back", &[]));
+        assert!(!q.is_parked("a"), "nothing queued, nothing held");
+        q.requeue_front("a", msg("t0", "the stopped turn, put back", &[]));
+        assert!(q.is_parked("a"), "put back after the stop, held by it");
+        q.enqueue("a", msg("t1", "behind it", &[]));
         assert!(q.is_parked("a"), "still the stopped queue");
 
         q.unpark("a");
         assert!(!q.is_parked("a"));
-
-        q.park("a");
-        q.drain_coalesced("a").unwrap();
         q.enqueue("a", msg("t2", "sent later", &[]));
-        assert!(!q.is_parked("a"), "the stop was for what went out");
+        assert!(!q.is_parked("a"), "the stop ended with that send");
+    }
+
+    /// A message taken for delivery is owed until the delivery is confirmed:
+    /// it stays in what is stored, ahead of anything queued meanwhile.
+    #[test]
+    fn a_message_in_flight_is_still_stored_until_delivered() {
+        let mut q = MessageQueue::new();
+        q.enqueue("a", msg("t1", "first", &[]));
+        let taken = q.drain_coalesced("a").unwrap();
+        q.enqueue("a", msg("t2", "sent meanwhile", &[]));
+        assert_eq!(q.turn_ids("a"), ["t2"], "only t2 is queued");
+        assert_eq!(
+            q.stored("a").messages,
+            [taken, msg("t2", "sent meanwhile", &[])]
+        );
+
+        q.delivered("a");
+        assert_eq!(q.stored("a").messages, [msg("t2", "sent meanwhile", &[])]);
+    }
+
+    /// The coalesced message coming back, from a delivery that failed or one
+    /// the agent could not use, is stored once, whole, at the front: not
+    /// beside the copy in flight, and not as one of the messages it merged.
+    #[test]
+    fn a_message_put_back_is_stored_once_and_first() {
+        let mut q = MessageQueue::new();
+        q.enqueue("a", msg("t1", "first", &["/a.png"]));
+        q.enqueue("a", msg("t2", "second", &["/b.png"]));
+        let merged = q.drain_coalesced("a").unwrap();
+        q.enqueue("a", msg("t3", "a correction", &[]));
+
+        q.requeue_front("a", merged.clone());
+        // The delivery's own bookkeeping, arriving after the put-back.
+        q.delivered("a");
+
+        let stored = q.stored("a").messages;
+        assert_eq!(stored, [merged, msg("t3", "a correction", &[])]);
+        assert_eq!(stored[0].turn_id, "t2");
+        assert_eq!(stored[0].text, "first\n\nsecond");
+        assert_eq!(stored[0].attachments, ["/a.png", "/b.png"]);
+    }
+
+    /// What is stored says whether the queue is stopped, and only while there
+    /// is something in it to hold.
+    #[test]
+    fn the_stored_queue_carries_the_stop() {
+        let mut q = MessageQueue::new();
+        q.enqueue("a", msg("t1", "stopped", &[]));
+        q.park("a");
+        assert!(q.stored("a").parked);
+        q.unpark("a");
+        assert!(!q.stored("a").parked);
+        q.park("a");
+        q.clear("a");
+        assert_eq!(q.stored("a"), StoredQueue::default());
     }
 
     #[test]

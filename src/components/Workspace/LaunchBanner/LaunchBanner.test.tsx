@@ -38,6 +38,30 @@ describe("LaunchBanner", () => {
     expect(text).not.toContain("stopped unexpectedly");
   });
 
+  // Nothing sees a credential set up by hand, so nothing can promise to
+  // carry on from it: the host's instructions, and Try again.
+  it("gives a provider with no sign-in command the host's instructions and Try again", () => {
+    const setup =
+      "Sign-in needed: No Pi credentials for Linux VMs. Sign in with `pi` on the host (writes ~/.pi/agent/auth.json) or set a provider API key (e.g. ANTHROPIC_API_KEY or OPENAI_API_KEY).";
+    const { container } = render(
+      <LaunchBanner agent={agent({ provider: "pi", error_kind: "auth", last_error: setup })} />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain(setup);
+    expect(text).toContain("click Try again once that is set up");
+    expect(text).not.toContain("as soon as you are signed in");
+    expect(text).toContain("Providers settings");
+  });
+
+  it("promises to carry on by itself only after a sign-in a host runs", () => {
+    const { container } = render(
+      <LaunchBanner agent={agent({ error_kind: "auth", last_error: "Sign-in needed: gone" })} />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("as soon as you are signed in");
+    expect(text).not.toContain("Sign-in needed: gone");
+  });
+
   it("names the provider alone for its default login", () => {
     const { container } = render(<LaunchBanner agent={agent({ error_kind: "auth" })} />);
     expect(container.textContent).toContain("Claude Code needs you to sign in");
