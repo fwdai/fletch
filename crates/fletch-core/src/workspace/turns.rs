@@ -136,18 +136,16 @@ impl WorkspaceManager {
         Ok(())
     }
 
-    /// Open a turn's row as it flips to Running, with the caller's timestamp
-    /// so the same value reaches the live timer (via the `turn:started` event)
-    /// and the persisted duration. It opens a row that is not open: one that
-    /// never ran, or one whose earlier attempt has ended (a turn handed to the
-    /// agent again after the login it ran on was refused), whose end and
-    /// outcome are the new attempt's to write. A row already open keeps its
-    /// clock. No-op when the row doesn't exist.
+    /// Stamp a turn's run start when it flips to Running, with the caller's
+    /// timestamp so the same value reaches the live timer (via the `turn:started`
+    /// event) and the persisted duration. Guarded on `started_at IS NULL` so a
+    /// delivery retry (same `turn_id`) never resets the clock. No-op when the row
+    /// doesn't exist.
     pub fn mark_user_turn_started(&self, turn_id: &str, started_at: i64) -> Result<()> {
         let conn = self.db.lock();
         conn.execute(
-            "UPDATE session_user_turns SET started_at = ?1, ended_at = NULL, outcome = NULL
-             WHERE turn_id = ?2 AND (started_at IS NULL OR ended_at IS NOT NULL)",
+            "UPDATE session_user_turns SET started_at = ?1
+             WHERE turn_id = ?2 AND started_at IS NULL",
             rusqlite::params![started_at, turn_id],
         )?;
         Ok(())
@@ -156,8 +154,8 @@ impl WorkspaceManager {
     /// Withdraw a turn's run start: the hand-off to the process failed after
     /// the stamp above, so the turn never ran. Clearing `started_at` keeps the
     /// row out of `mark_user_turn_ended`'s open-turn set — an unrelated Idle
-    /// would otherwise close it — and lets the retry's own stamp land. A turn
-    /// already closed is left alone.
+    /// would otherwise close it — and lets the retry's own stamp land, since
+    /// that stamp only writes a null. A turn already closed is left alone.
     pub fn unmark_user_turn_started(&self, turn_id: &str) -> Result<()> {
         let conn = self.db.lock();
         conn.execute(

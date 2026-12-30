@@ -43,6 +43,7 @@ import type {
 import type { VerificationReportEvent } from "@desktop/api/types/verify";
 import { mirrorSentTurn } from "@desktop/helpers/mirrorTurn";
 import { dischargeSending } from "@desktop/helpers/sending";
+import { errorKindPatch } from "@desktop/helpers/signIn";
 import type { PrWriteOrder } from "@desktop/store/prWriteOrder";
 import { getAdapter, type RawEvent } from "../adapters";
 import type { HostLink } from "../host";
@@ -169,7 +170,13 @@ export function registerRemoteEvents(
 
   on<AgentStatusEvent>("agent:status", (e) => {
     // Noted for any chat list out right now, which this status outranks.
-    chatLists.noteChatPatch(e.agent_id, { status: e.status, last_error: e.last_error ?? null });
+    // The failure kind follows the status into every copy of the record.
+    const kind = errorKindPatch(e);
+    chatLists.noteChatPatch(e.agent_id, {
+      status: e.status,
+      last_error: e.last_error ?? null,
+      ...kind,
+    });
     set((s) => {
       // Read before either registry changes: the discharge rule below needs
       // the status the agent is leaving.
@@ -185,9 +192,7 @@ export function registerRemoteEvents(
               ...a,
               status: e.status,
               last_error: e.last_error ?? undefined,
-              // As on the desktop: a status re-announced without its error
-              // keeps the kind it had; any other status has none.
-              error_kind: e.status === "error" ? (e.error_kind ?? a.error_kind) : null,
+              ...kind,
             }))
           : ws,
         // A planning chat's record is not in the snapshot, so it is patched in
@@ -197,6 +202,7 @@ export function registerRemoteEvents(
         chats: patchChatIn(s.chats, e.agent_id, {
           status: e.status,
           last_error: e.last_error ?? null,
+          ...kind,
         }),
         // This device's send is answered by the status it produced — the rule
         // lives in helpers/sending, shared with the desktop.

@@ -77,10 +77,16 @@ impl Supervisor {
             self.open_turns.lock().remove(agent_id);
         }
         self.open_turn(ctx, agent_id);
+        let waited_on_sign_in = self.waits_on_sign_in(agent_id);
         let queued = self
             .clone()
             .route_user_message(ctx, &record, turn_id, text, attachments)
             .await;
+        // A send that itself ran into the missing login has its answer, said
+        // once: it does not launch into the same refusal. One sent to an
+        // agent already waiting on the sign-in is the user trying again, and
+        // does.
+        let just_refused = !waited_on_sign_in && self.waits_on_sign_in(agent_id);
         // Every arm of the routing holds the message rather than dropping it,
         // but holding only helps if something will eventually come along to
         // deliver it. When no process is live at all there is no such boundary
@@ -88,7 +94,7 @@ impl Supervisor {
         // when it last went idle — so revive it and flush. Without this the
         // message sits in the queue until the user gives up: no turn ever
         // starts, and each retry only grows the backlog.
-        if matches!(queued, Ok(true)) && self.needs_revive(agent_id) {
+        if matches!(queued, Ok(true)) && !just_refused && self.needs_revive(agent_id) {
             self.clone().revive_and_flush(ctx, agent_id);
         } else {
             // Delivered (the agent is busy, and this is a no-op), or held with
@@ -198,15 +204,7 @@ impl Supervisor {
             // at any turn's start (`mark_user_turn_started`); one made while
             // the session comes back still holds it.
             self.interrupted.lock().remove(agent_id);
-            // Its row, as a delivery writes it: a client that reads the
-            // history meanwhile, or after a revive that fails, still has it.
-            if let Err(e) =
-                self.workspace
-                    .insert_user_turn(agent_id, &msg.turn_id, &msg.text, &msg.attachments)
-            {
-                tracing::warn!(error = %e, agent_id, "persist outgoing user turn failed");
-            }
-            self.persist_and_enqueue(agent_id, msg);
+            self.hold_accepted(agent_id, msg);
             return Ok(true);
         }
         let delivery = decide_delivery(busy, mode, live_closed, queue_nonempty);
@@ -234,8 +232,11 @@ impl Supervisor {
                     // because the agent went busy outside the delivery lock
                     // while it was checkpointed (see `deliver_as_turn`).
                     tracing::warn!(error = %e, agent_id, "deliver-now failed; re-queueing");
-                    self.persist_and_enqueue(agent_id, msg);
-                    flush_queued(&self, ctx, agent_id).await?
+                    self.hold_accepted(agent_id, msg);
+                    // A delivery that ended in a sign-in owed has its answer:
+                    // the agent waits for its user, and trying again now
+                    // would only meet the same login (`rest_for_sign_in`).
+                    e.owes_sign_in() || flush_queued(&self, ctx, agent_id).await?
                 } else {
                     false
                 }
@@ -500,6 +501,20 @@ impl Supervisor {
             }
         }
         out
+    }
+
+    /// Hold a message accepted for an agent that was not busy, in place of
+    /// the delivery it would have had, with its turn row as that delivery
+    /// writes it: a client that reads the history while it is held (stopped,
+    /// or waiting for a launch or a sign-in) still has the prompt, once.
+    fn hold_accepted(&self, agent_id: &str, msg: PendingMsg) {
+        if let Err(e) =
+            self.workspace
+                .insert_user_turn(agent_id, &msg.turn_id, &msg.text, &msg.attachments)
+        {
+            tracing::warn!(error = %e, agent_id, "persist outgoing user turn failed");
+        }
+        self.persist_and_enqueue(agent_id, msg);
     }
 
     /// Hold a message at the back of the agent's queue.
@@ -1775,8 +1790,13 @@ mod tests {
         stopped.unwrap();
         assert!(sent.is_err(), "refused at the hand-off");
         // As the send that asked for it does with a refused delivery.
-        sup.persist_and_enqueue("yosemite", msg(FIRST, "held for the agent"));
+        sup.hold_accepted("yosemite", msg(FIRST, "held for the agent"));
         assert!(flush_queued(&sup, &ctx, "yosemite").await.unwrap(), "held");
+        // The prompt is still in the chat for a client that reloads it.
+        assert_eq!(
+            rows(&sup),
+            [(FIRST.to_string(), "held for the agent".to_string())]
+        );
 
         the_stop_held_it(&sup, &ctx, &log).await;
     }

@@ -35,7 +35,7 @@ use crate::host::EngineCtx;
 use crate::message_queue::PendingMsg;
 use crate::workspace::{AgentRecord, AgentStatus};
 
-use super::account_switch::{ensure_signed_in, managed};
+use super::account_switch::managed;
 use super::events::emit_workspace_changed;
 use super::Supervisor;
 
@@ -378,7 +378,7 @@ impl Supervisor {
         if accounts::supports_accounts(provider) {
             let (provider, account) = (provider.to_string(), record.account.clone());
             tokio::task::spawn_blocking(move || {
-                ensure_signed_in(&provider, managed(account.as_deref()))
+                accounts::ensure_signed_in(&provider, managed(account.as_deref()))
             })
             .await
             .map_err(|e| Error::Other(format!("account probe failed: {e}")))??;
@@ -823,7 +823,7 @@ impl Supervisor {
             );
             return LoginVerdict::Fine;
         }
-        if let Err(e) = ensure_signed_in(provider, active.as_deref()) {
+        if let Err(e) = accounts::ensure_signed_in(provider, active.as_deref()) {
             self.logins.lock().retrying.remove(agent_id);
             tracing::warn!(agent_id, error = %e, "the active account can't take the turn; the usage limit stands");
             return LoginVerdict::Fine;

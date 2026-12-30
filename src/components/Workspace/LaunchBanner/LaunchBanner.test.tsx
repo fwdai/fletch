@@ -58,7 +58,8 @@ describe("LaunchBanner", () => {
     );
     const text = container.textContent ?? "";
     expect(text).toContain(setup);
-    expect(text).toContain("Click Try again once that is set up");
+    expect(text).toContain("Pi needs a credential");
+    expect(text).toContain("Try again once that is set up");
     expect(text).not.toContain("session has expired");
     expect(text).toContain("Providers settings");
   });

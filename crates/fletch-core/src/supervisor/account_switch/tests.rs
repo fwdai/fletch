@@ -1687,10 +1687,19 @@ fn a_login_gone_between_turns_waits_for_the_sign_in_and_carries_on() {
         crate::supervisor::transition_active(&sup, &ctx, AGENT, AgentStatus::Idle);
 
         signed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut statuses = sup.subscribe_status();
         assert!(send("t-2", HELD).await.unwrap(), "held");
-        // The send asks for a launch too, which the login gate refuses.
+        // Said once: the refused hand-off is the answer, and the send does
+        // not launch into the same refusal behind it.
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        wait_for_status(&sup, AgentStatus::Error).await;
+        let mut said = Vec::new();
+        while let Ok(event) = statuses.try_recv() {
+            said.push(event.status);
+        }
+        let asked = said.iter().filter(|s| **s == AgentStatus::Error).count();
+        assert_eq!(asked, 1, "{said:?}");
+        assert!(!said.contains(&AgentStatus::Spawning), "{said:?}");
+        assert_eq!(sup.status_of(AGENT), Some(AgentStatus::Error));
 
         let record = sup.agent_record(AGENT).unwrap();
         assert_eq!(record.error_kind.as_deref(), Some("auth"), "{record:?}");
@@ -1698,6 +1707,13 @@ fn a_login_gone_between_turns_waits_for_the_sign_in_and_carries_on() {
         assert_eq!(sup.message_queue.lock().turn_ids(AGENT), ["t-2"]);
         assert_eq!(pending(&sup), ["t-2"]);
         assert!(!held_was_handed(&log) && !held_was_handed(&relaunched));
+
+        // Sending again while still signed out is the user trying again: it
+        // does launch, and is refused at the login gate.
+        assert!(send("t-3", "trying again").await.unwrap(), "held");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        wait_for_status(&sup, AgentStatus::Error).await;
+        assert!(!held_was_handed(&relaunched));
 
         sign_in(&root, "codex", "work");
         let resumed = sup.sign_in_ended(&ctx, "codex", Some("work"), true).await;

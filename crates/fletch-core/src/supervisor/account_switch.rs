@@ -55,23 +55,6 @@ pub(super) fn managed(account: Option<&str>) -> Option<&str> {
     account.filter(|id| !accounts::is_default(id))
 }
 
-/// Refuse a target whose login the probe reads as signed out, as a sign-in
-/// owed. `Unknown` is let through: the launch is the final word, and a wrong
-/// refusal would send the user chasing a login they already have. Blocking: a
-/// Keychain presence check or a file read.
-pub(super) fn ensure_signed_in(provider: &str, target: Option<&str>) -> Result<()> {
-    let (status, detail) =
-        accounts::probe_account(provider, target.unwrap_or(accounts::DEFAULT_ACCOUNT))?;
-    if status != AuthStatus::SignedOut {
-        return Ok(());
-    }
-    let why = detail.map(|d| format!(" ({d})")).unwrap_or_default();
-    Err(Error::SignInOwed(format!(
-        "The `{}` account isn't signed in{why}. Sign in under Settings → Providers.",
-        label(target)
-    )))
-}
-
 /// The stamp for a new agent whose spawn names `requested` (an id, or
 /// `default`) rather than following Settings, or why it is refused: a
 /// provider without accounts, an id with no directory. An account that is
@@ -131,9 +114,11 @@ impl Supervisor {
         let target = target_stamp(&record, account)?;
         let provider = record.provider.clone();
         let probed = target.clone();
-        tokio::task::spawn_blocking(move || ensure_signed_in(&provider, probed.as_deref()))
-            .await
-            .map_err(|e| Error::Other(format!("account probe failed: {e}")))??;
+        tokio::task::spawn_blocking(move || {
+            accounts::ensure_signed_in(&provider, probed.as_deref())
+        })
+        .await
+        .map_err(|e| Error::Other(format!("account probe failed: {e}")))??;
         if self.agents.lock().contains_key(agent_id) {
             if let Err(e) = self
                 .prefetch_login_as(agent_id, &record, target.as_deref(), None)
@@ -393,6 +378,13 @@ impl Supervisor {
         let status = self.effective_status(agent_id, record);
         super::turn_error::error_kind(&status, record.last_error.as_deref())
             == Some(super::turn_error::AUTH)
+    }
+
+    /// [`Self::rests_on_sign_in`] for an agent known by its id.
+    pub(super) fn waits_on_sign_in(&self, agent_id: &str) -> bool {
+        self.workspace
+            .agent(agent_id)
+            .is_ok_and(|record| self.rests_on_sign_in(agent_id, &record))
     }
 }
 

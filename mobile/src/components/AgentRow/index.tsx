@@ -43,13 +43,16 @@ export function AgentRow({
   const working = busy || subagents.running > 0;
   const elapsed = elapsedSec(startedAt, now);
 
+  // Waiting for its user to sign in, which is no failure (`needsSignIn`):
+  // every part of the row that shows the status asks this first.
+  const signIn = needsSignIn(agent);
   const badge =
-    agent.status === "error" ? (
+    agent.status === "error" && !signIn ? (
       <span className="hand err">
         <Icon name="alert" size={11} strokeWidth={1.8} />
         error
       </span>
-    ) : pending > 0 ? (
+    ) : pending > 0 || signIn ? (
       <span className="hand">
         <Icon name="hand" size={11} strokeWidth={1.8} />
         needs you
@@ -69,8 +72,6 @@ export function AgentRow({
   // drops to the second line, with the host when one is named. An error keeps
   // its message there too, last, as the part that can run long.
   const title = agentTitle(agent);
-  // Waiting for its user to sign in, which is no failure (`needsSignIn`).
-  const signIn = needsSignIn(agent);
   const sub = [
     agent.name,
     host,
@@ -122,7 +123,9 @@ export function AgentRow({
         ) : (
           <span />
         )}
-        <span>{working ? STATUS_LABEL.running : STATUS_LABEL[agent.status]}</span>
+        <span>
+          {working ? STATUS_LABEL.running : signIn ? "Needs you" : STATUS_LABEL[agent.status]}
+        </span>
       </div>
     </button>
   );

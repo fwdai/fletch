@@ -35,7 +35,7 @@ import {
   reduceRecords,
   settleLiveUsage,
 } from "@/helpers";
-import { needsSignIn } from "@/helpers/signIn";
+import { errorKindPatch, needsSignIn } from "@/helpers/signIn";
 import { pushShellOutput } from "@/pty/buffers";
 import { decodeBase64 } from "@/pty/decode";
 import { getOrCreateAccount, toProfile } from "@/storage/accounts";
@@ -58,7 +58,7 @@ import { playSound, type SoundKind } from "@/util/sound";
 import { reduceInstallEvent } from "./agentInstall";
 import { type EnvironmentId, environmentEntry, LOCAL_ENVIRONMENT_ID } from "./environments";
 import { applyHostSettingChange, hydrateHostSettings } from "./hostSettings";
-import { erroredAgents, interruptedAgents } from "./interrupted";
+import { interruptedAgents, shouldTell, toldAgents } from "./interrupted";
 import {
   applyPrChecksChanged,
   applyPrSetEntryChanged,
@@ -101,18 +101,18 @@ const signalAway = (
 };
 
 // Errors always signal, like needed input — but once per failure (see
-// `erroredAgents`), however many ways the failure reports itself.
-const signalError = (
-  hostId: EnvironmentId,
-  get: AppGet,
-  agentId: string,
-  title: string,
-  sound: SoundKind = "error",
-) => {
-  const errored = erroredAgents(hostId);
-  if (errored.has(agentId)) return;
-  errored.add(agentId);
-  signalAway(hostId, get, agentId, title, sound);
+// `shouldTell`), however many ways the failure reports itself.
+const signalError = (hostId: EnvironmentId, get: AppGet, agentId: string, title: string) => {
+  if (shouldTell(toldAgents(hostId), agentId, "failure")) {
+    signalAway(hostId, get, agentId, title, "error");
+  }
+};
+
+// An agent that needs a sign-in asks for its user, as a question does.
+const signalSignIn = (hostId: EnvironmentId, get: AppGet, agentId: string) => {
+  if (shouldTell(toldAgents(hostId), agentId, "sign-in")) {
+    signalAway(hostId, get, agentId, "Sign in to continue", "alert");
+  }
 };
 
 // Patch a single agent's record wherever the store holds it and commit it —
@@ -546,12 +546,11 @@ export const registerEventListeners = async (engine: Engine, set: AppSet, get: A
       }
       // A spawn retry can fail again without ever reaching `running`, so a new
       // attempt re-arms the error signal too.
-      if (e.status === "running" || e.status === "spawning")
-        erroredAgents(hostId).delete(e.agent_id);
-      // A crash or failed spawn. A user stop is `stopped`, never `error`. An
-      // agent that needs a sign-in asks for its user, as a question does.
+      if (e.status === "running" || e.status === "spawning") toldAgents(hostId).delete(e.agent_id);
+      // A crash or failed spawn. A user stop is `stopped`, never `error`, and
+      // an agent that needs a sign-in has not failed.
       if (needsSignIn(e)) {
-        signalError(hostId, get, e.agent_id, "Sign in to continue", "alert");
+        signalSignIn(hostId, get, e.agent_id);
       } else if (e.status === "error") {
         signalError(hostId, get, e.agent_id, "Agent error");
       }
@@ -580,7 +579,7 @@ export const registerEventListeners = async (engine: Engine, set: AppSet, get: A
           last_error: e.last_error ?? a.last_error,
           // A status re-announced without its error (a turn settled at rest)
           // keeps the kind it had; any other status has no failure to name.
-          error_kind: e.status === "error" ? (e.error_kind ?? a.error_kind) : null,
+          ...errorKindPatch(e),
         }));
         // The turn the host has open as of this status (helpers/turn): what
         // every surface reads "working" and its clock from.
