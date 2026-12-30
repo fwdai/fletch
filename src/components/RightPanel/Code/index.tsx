@@ -11,6 +11,12 @@
 //
 // Under both sits git (<GitPanel>), folded to one line and the next action.
 // Unfolded (`gitOpen`) it takes the panel in place of the code.
+//
+// A file open in the editor and a git action are never on screen together:
+// the editor saves on its own schedule and does not know when the tree moves
+// under it. While one is open the folded panel shows its line alone, and
+// acting means unfolding, which closes the editor (saving it) first — as
+// going to the Git tab once did.
 import { useEffect, useState } from "react";
 import type { AgentRecord, DiffBaseMode } from "@/api";
 import { Icon } from "@/components/Icon";
@@ -87,6 +93,7 @@ export function CodePanel({
       <GitPanel
         agent={agent}
         open={gitOpen}
+        statusOnly={mode === "explore" && selectedPath != null}
         onToggle={onGitOpen}
         onReviewInCode={() => {
           changeMode("changes");

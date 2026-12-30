@@ -25,11 +25,15 @@ import { defaultLane, laneName } from "./laneModel";
 export function GitPanel({
   agent,
   open,
+  statusOnly,
   onToggle,
   onReviewInCode,
 }: {
   agent: AgentRecord;
   open: boolean;
+  /** Folded, show the line without the actions under it: a file is open in
+   *  the editor above (see `CodePanel`). */
+  statusOnly: boolean;
   onToggle: (open: boolean) => void;
   /** Show every change since the fork in the code view above. */
   onReviewInCode: () => void;
@@ -68,6 +72,7 @@ export function GitPanel({
         // folded panel has to say which one its line and its actions are about.
         target={viewed && lanes.length > 1 ? laneName(viewed) : undefined}
         open={open}
+        statusOnly={statusOnly}
         onOpen={() => onToggle(true)}
         onReviewInCode={onReviewInCode}
       />

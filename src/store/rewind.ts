@@ -7,7 +7,6 @@
 import { handoffTranscriptBefore } from "@/adapters/handoff";
 import type { RewindScope } from "@/api";
 import { providerFor } from "@/helpers";
-import { withEditorsSettled } from "./openEditors";
 import type { SliceCreator } from "./types";
 import { handoffLog } from "./workspace";
 
@@ -60,13 +59,7 @@ export const createRewindSlice: SliceCreator<RewindSlice> = (set, get, { api }) 
               turnId,
             )
           : null;
-        // A rewind that puts the checkout back is a tree operation: the
-        // editors over it settle first. One of the conversation alone leaves
-        // the tree, and whatever is unsaved in an editor, where it is.
-        const rewind = () => api.rewindAgent(agentId, turnId, scope, transcript);
-        const outcome = await (scope === "conversation"
-          ? rewind()
-          : withEditorsSettled(agentId, rewind));
+        const outcome = await api.rewindAgent(agentId, turnId, scope, transcript);
         if (outcome.code) markCodeUndo(agentId, true);
         if (outcome.conversation_error) {
           set({ lastError: outcome.conversation_error });
@@ -86,7 +79,7 @@ export const createRewindSlice: SliceCreator<RewindSlice> = (set, get, { api }) 
 
     undoCodeRestore: async (agentId) => {
       try {
-        await withEditorsSettled(agentId, () => api.undoCodeRestore(agentId));
+        await api.undoCodeRestore(agentId);
         markCodeUndo(agentId, false);
       } catch (e) {
         // A failed undo keeps its point for another try.

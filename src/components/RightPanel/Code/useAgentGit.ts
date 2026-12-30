@@ -9,7 +9,6 @@ import { useShallow } from "zustand/react/shallow";
 import type { AgentRecord, FileStatus, GitState } from "@/api";
 import { useAppStore } from "@/store";
 import { checkoutKey } from "@/store/git";
-import { fileRevision } from "@/util/diff";
 
 /** One checkout of the agent as the store knows it. Neither field until its
  *  poll has answered; `blocked` when the host refuses to run git there. */
@@ -110,39 +109,4 @@ export function useChangedCount(agent: AgentRecord): number {
   return useAppStore(
     (s) => countChanged(checkoutsIn(s, agent)) ?? s.gitShortstats[agent.id]?.file_count ?? 0,
   );
-}
-
-/** One checkout's part of `treeSignal`: where its HEAD is, and how `path`
- *  (relative to this checkout, or null when the file is another's) stands. */
-function checkoutSignal(c: CheckoutGit, path: string | null): string {
-  const g = c.blocked === undefined ? c.state : undefined;
-  if (!g) return "";
-  const entry = path == null ? undefined : g.files.find((f) => f.path === path);
-  const file = entry ? `${entry.kind}:${fileRevision(entry)}` : "";
-  return `${g.head_sha ?? ""}@${g.branch}+${g.ahead}-${g.behind}|${file}`;
-}
-
-/** A value that moves whenever `path` may read differently on disk: one of the
- *  checkouts moved (another commit, another branch), or the file's own status
- *  or revision did. `path` is as the Code panel addresses it — prefixed with
- *  its checkout's directory for a multi-repo agent. */
-export function treeSignal(checkouts: CheckoutGit[], path: string): string {
-  const multi = checkouts.length > 1;
-  return checkouts
-    .map((c) => {
-      const own = !multi
-        ? path
-        : path.startsWith(`${c.subdir}/`)
-          ? path.slice(c.subdir.length + 1)
-          : null;
-      return checkoutSignal(c, own);
-    })
-    .join(",");
-}
-
-/** `treeSignal` for `path`, from the store. An editor over the file reads it
- *  again when this changes; a string straight from the selector, so the
- *  editor renders only when it does. */
-export function useTreeSignal(agent: AgentRecord, path: string): string {
-  return useAppStore((s) => treeSignal(checkoutsIn(s, agent), path));
 }

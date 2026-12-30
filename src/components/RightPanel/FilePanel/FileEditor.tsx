@@ -1,16 +1,13 @@
 // The Files-panel editor: a transparent <textarea> over a live
 // syntax-highlight layer, with line numbers and a git-style change gutter.
-// Edits save themselves a beat after typing stops (⌘S saves now); Revert
-// restores the agent's version. The buffer follows the file when the tree
-// moves under it, and never overwrites a change it has not seen
-// (`document.ts`). The "Diff" toggle
+// Edit, ⌘S to save, Revert to restore the agent's version. The "Diff" toggle
 // swaps the editor for a read-only unified diff of the agent's changes, and an
 // SVG's "Preview" toggle for the image it draws.
-import { type KeyboardEvent, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentRecord, CheckoutFileContents, DiffBaseMode } from "@/api";
+import { useEngine } from "@/api/engine";
 import { Icon } from "@/components/Icon";
 import { FileDiff } from "@/components/RightPanel/Code/DiffView";
-import { useTreeSignal } from "@/components/RightPanel/Code/useAgentGit";
 import { ImagePreview } from "@/components/RightPanel/ImagePreview";
 import { CODE_THEMES } from "@/data/codeThemes";
 import { langLabel } from "@/data/languages";
@@ -18,7 +15,6 @@ import { useAppStore } from "@/store";
 import { bytesToBase64 } from "@/util/base64";
 import { useHljsTheme } from "@/util/codeTheme";
 import { highlightToHtml } from "@/util/highlight";
-import { useDocument } from "./useDocument";
 import { ViewerHeader } from "./ViewerHeader";
 
 interface FileEditorProps {
@@ -26,29 +22,18 @@ interface FileEditorProps {
   path: string;
   name: string;
   dir: string;
-  /** The contents as loaded. The editor shows these until the tree moves
-   *  under it. */
   file: CheckoutFileContents;
   diffBase: DiffBaseMode;
   onBack: () => void;
-  /** Load the file afresh in a new editor. */
-  onReload: () => void;
 }
 
-export function FileEditor({
-  agent,
-  path,
-  name,
-  dir,
-  file: loaded,
-  diffBase,
-  onBack,
-  onReload,
-}: FileEditorProps) {
-  const treeSignal = useTreeSignal(agent, path);
-  const { file, value, saveState, conflict, edit, flush, keepMine, replaceWith, discardAndReload } =
-    useDocument({ agentId: agent.id, path, loaded, diffBase, treeSignal, onReload });
+export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: FileEditorProps) {
+  const { api } = useEngine();
   const originalText = file.text;
+  const [value, setValue] = useState(originalText);
+  // Files auto-save a short beat after you stop typing — no Save button. This
+  // drives the quiet status line; `savedRef` tracks what's currently on disk.
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   // "code" = editable view; "diff" = read-only unified diff of agent changes;
   // "preview" = the file drawn as the image it is (an SVG).
   const [view, setView] = useState<"code" | "diff" | "preview">("code");
@@ -75,6 +60,14 @@ export function FileEditor({
   const taRef = useRef<HTMLTextAreaElement>(null);
   const hlRef = useRef<HTMLPreElement>(null);
   const gutRef = useRef<HTMLDivElement>(null);
+  // Autosave bookkeeping: last text written to disk, the latest buffer (for
+  // the unmount flush), and the pending debounce timer.
+  const savedRef = useRef(originalText);
+  const valueRef = useRef(value);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    valueRef.current = value;
+  }, [value]);
 
   const lines = value.split("\n");
   const origLines = useMemo(() => originalText.split("\n"), [originalText]);
@@ -118,13 +111,82 @@ export function FileEditor({
     if (gutRef.current) gutRef.current.scrollTop = ta.scrollTop;
   };
 
+  // Write the latest buffer to disk if it differs from what's there.
+  const flush = async () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const text = valueRef.current;
+    if (text === savedRef.current) return;
+    setSaveState("saving");
+    try {
+      await api.writeCheckoutFile(agent.id, path, text);
+      savedRef.current = text;
+      // Only settle to "saved" if no newer keystroke landed mid-write.
+      setSaveState(valueRef.current === text ? "saved" : "saving");
+    } catch {
+      setSaveState("error");
+    }
+  };
+
+  // Debounce a save after typing stops.
+  const scheduleSave = () => {
+    setSaveState("saving");
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      void flush();
+    }, 600);
+  };
+
+  // Let the "Saved" tick fade back to idle.
+  useEffect(() => {
+    if (saveState !== "saved") return;
+    const t = setTimeout(() => setSaveState("idle"), 1300);
+    return () => clearTimeout(t);
+  }, [saveState]);
+
+  // Flush any pending edit when the editor closes or switches files, so a save
+  // mid-debounce is never lost.
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      const text = valueRef.current;
+      if (text !== savedRef.current) {
+        // The component is unmounting, so local state is gone — surface a
+        // failed final save through the global banner instead of losing it
+        // silently. `getState()` avoids a stale closure in cleanup.
+        void api.writeCheckoutFile(agent.id, path, text).catch((e) => {
+          useAppStore.getState().setLastError(`Couldn't save ${path}: ${String(e)}`);
+        });
+      }
+    };
+  }, [agent.id, path, api]);
+
   const revert = async () => {
-    // Restore the agent's version on disk and in the editor. A revert that
-    // didn't happen leaves the buffer as it was: the file changed under it
-    // (the conflict banner says so), or the write failed.
-    const outcome = await replaceWith(originalText);
-    if (outcome === "done") requestAnimationFrame(syncScroll);
-    else if (outcome === "failed") setLastError(`Couldn't revert ${name}: the write failed.`);
+    // Restore the agent's version on disk and in the editor.
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setSaveState("saving");
+    try {
+      await api.writeCheckoutFile(agent.id, path, originalText);
+      savedRef.current = originalText;
+      setValue(originalText);
+      setSaveState("idle");
+      requestAnimationFrame(syncScroll);
+    } catch (e) {
+      // Don't update the buffer/savedRef — disk still holds the edits, so the
+      // editor must keep showing them rather than claim a revert that failed.
+      setSaveState("error");
+      setLastError(`Couldn't revert ${name}: ${String(e)}`);
+    }
+  };
+
+  const onChange = (next: string) => {
+    setValue(next);
+    scheduleSave();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -140,7 +202,7 @@ export function FileEditor({
       const s = ta.selectionStart;
       const en = ta.selectionEnd;
       const next = `${value.slice(0, s)}  ${value.slice(en)}`;
-      edit(next);
+      onChange(next);
       requestAnimationFrame(() => {
         ta.selectionStart = ta.selectionEnd = s + 2;
       });
@@ -199,28 +261,6 @@ export function FileEditor({
               <span>Deleted by the agent. Edits here re-create the file.</span>
             </div>
           )}
-          {conflict && (
-            <div className="fp-banner flex-center conflict" role="alert">
-              <Icon name="alert" size={12} />
-              <span>This file changed on disk while you were editing it.</span>
-              <span className="fp-banner-acts iflex-center">
-                <button
-                  className="fp-meta-btn iflex-center"
-                  title="Drop your edits and show the file as it is on disk"
-                  onClick={discardAndReload}
-                >
-                  Reload
-                </button>
-                <button
-                  className="fp-meta-btn iflex-center"
-                  title="Write your version over what is on disk"
-                  onClick={() => void keepMine()}
-                >
-                  Keep mine
-                </button>
-              </span>
-            </div>
-          )}
           {file.status === "A" && value === originalText && (
             <div className="fp-banner flex-center add">
               <Icon name="plus" size={12} />
@@ -254,7 +294,7 @@ export function FileEditor({
                 spellCheck={false}
                 autoCapitalize="off"
                 autoCorrect="off"
-                onChange={(e) => edit(e.target.value)}
+                onChange={(e) => onChange(e.target.value)}
                 onScroll={syncScroll}
                 onKeyDown={onKeyDown}
               />
@@ -274,12 +314,7 @@ export function FileEditor({
           <>
             <span className="fp-meta-dot">·</span>
             <span>{lines.length} lines</span>
-            {conflict ? (
-              <>
-                <span className="fp-meta-dot">·</span>
-                <span className="fp-meta-failed">Not saved</span>
-              </>
-            ) : saveState === "saving" ? (
+            {saveState === "saving" ? (
               <>
                 <span className="fp-meta-dot">·</span>
                 <span className="fp-meta-edited">Saving…</span>
@@ -303,7 +338,7 @@ export function FileEditor({
           </>
         )}
         <span className="fp-meta-grow"></span>
-        {!diffView && editedFromAgent && !conflict && (
+        {!diffView && editedFromAgent && (
           <button
             className="fp-meta-btn iflex-center"
             title="Discard edits, restore the agent's version"

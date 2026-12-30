@@ -12,13 +12,18 @@ import type { LadderRow } from "./ladderModel";
 export function DockBar({
   row,
   target,
+  actionsInside = false,
   onOpen,
 }: {
   row: LadderRow | null;
   /** The lane's name (`laneName`); absent when the workspace has one lane. */
   target?: string;
+  /** The action button is not under the bar just now (a file is open in the
+   *  editor): opening the panel is the way to it, and the bar says so. */
+  actionsInside?: boolean;
   onOpen: () => void;
 }) {
+  const what = actionsInside ? "git details and actions" : "git details";
   return (
     <button
       type="button"
@@ -31,7 +36,8 @@ export function DockBar({
         .filter(Boolean)
         .join(" ")}
       aria-expanded={false}
-      aria-label={target ? `Show git details for ${target}` : "Show git details"}
+      aria-label={target ? `Show ${what} for ${target}` : `Show ${what}`}
+      title={actionsInside ? "Commit and other git actions open here" : undefined}
       onClick={onOpen}
     >
       {row ? (

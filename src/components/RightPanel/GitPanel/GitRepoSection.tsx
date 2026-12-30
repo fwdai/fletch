@@ -79,6 +79,7 @@ export function GitRepoSection({
   viewed,
   target,
   open,
+  statusOnly,
   onOpen,
   onReviewInCode,
 }: {
@@ -93,6 +94,9 @@ export function GitRepoSection({
   /** Unfolded: the body shows. Folded, one line stands for it (`DockBar`)
    *  above the footer, which is there either way. */
   open: boolean;
+  /** Folded, the footer steps aside too: its actions wait for the panel to
+   *  be unfolded. */
+  statusOnly: boolean;
   onOpen: () => void;
   /** Show every change since the fork in the code view. */
   onReviewInCode: () => void;
@@ -354,7 +358,12 @@ export function GitRepoSection({
       {open ? (
         <WorktreesNote worktrees={gitState?.worktrees} />
       ) : (
-        <DockBar row={blocked ? PAUSED_ROW : dockRow(rows)} target={target} onOpen={onOpen} />
+        <DockBar
+          row={blocked ? PAUSED_ROW : dockRow(rows)}
+          target={target}
+          actionsInside={statusOnly}
+          onOpen={onOpen}
+        />
       )}
 
       {/* ── scrollable body: the lane's way to landing. Hidden rather than
@@ -403,7 +412,7 @@ export function GitRepoSection({
 
       {/* ── pinned footer: one row of status + action, with the commit
              message field unfolding above it only when the user opts in ── */}
-      <div className="git-foot" hidden={blocked}>
+      <div className="git-foot" hidden={blocked || (!open && statusOnly)}>
         {showCommit && (
           <CommitComposer
             writing={override}

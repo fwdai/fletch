@@ -13,7 +13,24 @@ import { RightPanel } from "./index";
 
 // The code views fetch diffs and files, which have nothing to say here.
 vi.mock("./Code/Changes", () => ({ Changes: () => <div>the changes</div> }));
-vi.mock("@/components/RightPanel/FilePanel", () => ({ FilePanel: () => <div>the files</div> }));
+vi.mock("@/components/RightPanel/FilePanel", () => ({
+  FilePanel: ({
+    openPath,
+    onOpenPath,
+  }: {
+    openPath: string | null;
+    onOpenPath: (path: string | null) => void;
+  }) =>
+    openPath ? (
+      <button type="button" onClick={() => onOpenPath(null)}>
+        editing {openPath}
+      </button>
+    ) : (
+      <button type="button" onClick={() => onOpenPath("a.ts")}>
+        the files
+      </button>
+    ),
+}));
 // Nor has the content of a diff: only which file one is open on.
 vi.mock("./Code/DiffView", () => ({
   extOf: () => "ts",
@@ -46,6 +63,8 @@ const git: GitState = {
 };
 
 beforeEach(() => {
+  // The Code panel remembers its mode per machine.
+  localStorage.clear();
   useAppStore.setState(useAppStore.getInitialState(), true);
   useAppStore.setState({ gitStates: { a1: git } });
 });
@@ -189,5 +208,45 @@ describe("RightPanel · git inside the Code tab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Hide git details" }));
     press("]");
     expect(openOn()).toBe("a.ts");
+  });
+});
+
+describe("RightPanel · the editor and git actions are never on screen together", () => {
+  const actions = () => document.querySelector(".git-foot") as HTMLElement;
+  const explore = () => fireEvent.click(screen.getByRole("tab", { name: "Explore" }));
+
+  it("offers the folded actions under the changes and under the file tree", () => {
+    render(<RightPanel agent={agent} />);
+    expect(actions().hidden).toBe(false);
+    explore();
+    expect(screen.getByText("the files")).toBeTruthy();
+    expect(actions().hidden).toBe(false);
+  });
+
+  it("shows the line alone while a file is open in the editor", () => {
+    render(<RightPanel agent={agent} />);
+    explore();
+    fireEvent.click(screen.getByText("the files"));
+    expect(screen.getByText("editing a.ts")).toBeTruthy();
+    expect(actions().hidden).toBe(true);
+    expect(dock().getAttribute("aria-label")).toBe("Show git details and actions");
+
+    // Closing the file brings them back.
+    fireEvent.click(screen.getByText("editing a.ts"));
+    expect(actions().hidden).toBe(false);
+  });
+
+  it("closes the editor on the way to the actions", () => {
+    render(<RightPanel agent={agent} />);
+    explore();
+    fireEvent.click(screen.getByText("the files"));
+    fireEvent.click(dock());
+    expect(screen.queryByText("editing a.ts")).toBeNull();
+    expect(actions().hidden).toBe(false);
+
+    // Back to the code: the file is open again, and the actions step aside.
+    fireEvent.click(screen.getByRole("button", { name: "Hide git details" }));
+    expect(screen.getByText("editing a.ts")).toBeTruthy();
+    expect(actions().hidden).toBe(true);
   });
 });
