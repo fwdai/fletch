@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 // The editor's buffer is a copy of a file that is not the editor's alone. What
-// these pin down: a tree operation sees every edit, no save lands while one
-// runs, and no save ever overwrites a change the editor has not seen — the
-// stash undone by a stale buffer, the commit that missed the last keystroke.
+// these pin down: a tree operation sees every edit or does not run, no save
+// lands while one runs, no save ever overwrites a change the editor has not
+// seen, and edits that could not be saved are still there when the file is
+// opened again — the stash undone by a stale buffer, the commit that missed
+// the last keystroke, the draft lost to a tab switch.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -20,9 +22,10 @@ vi.mock("@/util/highlight", () => ({ highlightToHtml: (s: string) => s }));
 
 import type { AgentRecord, CheckoutFileContents, GitState } from "@/api";
 import { useAppStore } from "@/store";
-import { withEditorsSettled } from "@/store/openEditors";
+import { discardEditors, UnsavedEditsError, withEditorsSettled } from "@/store/openEditors";
 import { act, fireEvent, render, screen } from "@/test/render";
 import { FileEditor } from "./FileEditor";
+import { FileViewer } from "./FileViewer";
 
 const agent: AgentRecord = {
   id: "a1",
@@ -37,7 +40,10 @@ const agent: AgentRecord = {
 
 /** The file as the checkout holds it; the api mocks read and write this. */
 let disk = "";
-const contents = (text: string): CheckoutFileContents => ({
+const contents = (
+  text: string,
+  over: Partial<CheckoutFileContents> = {},
+): CheckoutFileContents => ({
   text,
   lang: "ts",
   status: "M",
@@ -45,7 +51,10 @@ const contents = (text: string): CheckoutFileContents => ({
   chg_mod: [],
   binary: false,
   too_large: false,
+  ...over,
 });
+/** What a read answers, beyond the text: set to make the file binary, deleted… */
+let onDisk: Partial<CheckoutFileContents> = {};
 const git = (head_sha: string): GitState => ({
   branch: "feat",
   parent_branch: "main",
@@ -84,9 +93,12 @@ beforeEach(() => {
   vi.useFakeTimers();
   useAppStore.setState(useAppStore.getInitialState(), true);
   useAppStore.setState({ gitStates: { a1: git("sha1") } });
+  // No document outlives its test.
+  discardEditors("a1");
   disk = "one\n";
+  onDisk = {};
   onReload.mockReset();
-  readCheckoutFile.mockReset().mockImplementation(async () => contents(disk));
+  readCheckoutFile.mockReset().mockImplementation(async () => contents(disk, onDisk));
   writeCheckoutFile.mockReset().mockImplementation(async (_a: string, _p: string, text: string) => {
     disk = text;
   });
@@ -233,7 +245,7 @@ describe("FileEditor · the file moving under it", () => {
     unmount();
     await pass();
     expect(disk).toBe("theirs\n");
-    expect(useAppStore.getState().lastError).toContain("a.ts were not saved");
+    expect(useAppStore.getState().lastError).toContain("a.ts are kept but not saved");
   });
 
   it("hands a file it can no longer edit back to the loader", async () => {
@@ -328,5 +340,250 @@ describe("FileEditor · the user's own overwrite", () => {
     expect(box().value).toBe("one\nmine\nstill typing\n");
     await pass(600);
     expect(disk).toBe("one\nmine\nstill typing\n");
+  });
+});
+
+describe("FileEditor · a save that cannot be made stops the tree operation", () => {
+  const commit = vi.fn(async () => {});
+  beforeEach(() => void commit.mockClear());
+
+  it("does not commit when the write is refused", async () => {
+    open();
+    writeCheckoutFile.mockRejectedValue(new Error("disk full"));
+    type("one\nmine\n");
+    await act(async () => {
+      await expect(withEditorsSettled("a1", commit)).rejects.toBeInstanceOf(UnsavedEditsError);
+    });
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("does not commit over a conflict, standing or found by that very save", async () => {
+    open();
+    disk = "theirs\n";
+    type("one\nmine\n");
+    await act(async () => {
+      await expect(withEditorsSettled("a1", commit)).rejects.toThrow("conflict with a change");
+    });
+    await act(async () => {
+      await expect(withEditorsSettled("a1", commit)).rejects.toThrow("conflict with a change");
+    });
+    expect(commit).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    await pass();
+    await act(() => withEditorsSettled("a1", commit));
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("FileEditor · closing it", () => {
+  it("keeps its parting save in a commit's way: type, close, commit at once", async () => {
+    const { unmount } = open();
+    // The read before the parting save is slow.
+    let answer = () => {};
+    readCheckoutFile.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve(contents(disk));
+        }),
+    );
+    type("one\ntwo\n");
+    unmount();
+
+    let committed: string | null = null;
+    const commit = withEditorsSettled("a1", async () => {
+      committed = disk;
+    });
+    await pass();
+    expect(committed).toBeNull();
+    answer();
+    await act(() => commit);
+    expect(committed).toBe("one\ntwo\n");
+  });
+
+  it("keeps a conflicted draft for the file's next opening", async () => {
+    const first = open();
+    type("one\nmine\n");
+    disk = "theirs\n";
+    await pass(600);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    first.unmount();
+    await pass();
+
+    // Git opened and closed again: a new editor over the same path, loaded
+    // from what disk holds now.
+    open();
+    await pass();
+    expect(box().value).toBe("one\nmine\n");
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(disk).toBe("theirs\n");
+  });
+
+  it("keeps the draft when the conflict is only found by the parting save", async () => {
+    const first = open();
+    disk = "theirs\n";
+    type("one\nmine\n");
+    first.unmount();
+    await pass();
+    expect(disk).toBe("theirs\n");
+
+    open();
+    await pass();
+    expect(box().value).toBe("one\nmine\n");
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
+
+  it("retries edits a failed save left behind when the file is opened again", async () => {
+    const first = open();
+    writeCheckoutFile.mockRejectedValueOnce(new Error("offline"));
+    type("one\nmine\n");
+    first.unmount();
+    await pass();
+    expect(disk).toBe("one\n");
+    expect(useAppStore.getState().lastError).toContain("could not be saved");
+
+    open();
+    expect(box().value).toBe("one\nmine\n");
+    await pass(600);
+    expect(disk).toBe("one\nmine\n");
+  });
+
+  it("starts from disk again once a draft was discarded", async () => {
+    const first = open();
+    type("one\nmine\n");
+    disk = "theirs\n";
+    await pass(600);
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    first.unmount();
+    await pass();
+
+    open();
+    expect(box().value).toBe("theirs\n");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("FileEditor · what is on disk is more than its text", () => {
+  /** The tree moved; the editor hears of it. */
+  const hear = () => act(() => useAppStore.setState({ gitStates: { a1: git("moved") } }));
+
+  it("does not autosave over a file that became binary, though both read as empty", async () => {
+    disk = "";
+    open();
+    onDisk = { binary: true };
+    type("typed\n");
+    await pass(600);
+    expect(written()).toEqual([]);
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
+
+  it("hands a clean buffer over a file that became binary or oversized to the loader", async () => {
+    disk = "";
+    open();
+    onDisk = { too_large: true };
+    hear();
+    await pass();
+    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(written()).toEqual([]);
+  });
+
+  it("does not undo a deletion whose base text matches the buffer", async () => {
+    open();
+    // Deleted on disk: the host answers with the base text, which is the same.
+    onDisk = { status: "D" };
+    type("one\nmine\n");
+    await pass(600);
+    expect(written()).toEqual([]);
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
+
+  it("shows a deletion to a clean buffer instead of the file it had", async () => {
+    open();
+    onDisk = { status: "D" };
+    hear();
+    await pass();
+    expect(screen.getByText("Deleted by the agent. Edits here re-create the file.")).toBeTruthy();
+    expect(written()).toEqual([]);
+  });
+
+  it("still re-creates a deleted file when the user edits it knowing so", async () => {
+    onDisk = { status: "D" };
+    render(
+      <FileEditor
+        agent={agent}
+        path="a.ts"
+        name="a.ts"
+        dir=""
+        file={contents(disk, onDisk)}
+        diffBase="head"
+        onBack={() => {}}
+        onReload={onReload}
+      />,
+    );
+    type("one\nagain\n");
+    await pass(600);
+    expect(written()).toEqual(["one\nagain\n"]);
+  });
+});
+
+describe("FileEditor · Revert is not a way round a conflict", () => {
+  const revertButton = () => screen.queryByTitle("Discard edits, restore the agent's version");
+
+  it("offers no Revert while a conflict stands", async () => {
+    open();
+    type("one\nmine\n");
+    disk = "theirs\n";
+    await pass(600);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(revertButton()).toBeNull();
+  });
+
+  it("does not write the old text over a change it had not yet heard of", async () => {
+    open();
+    type("one\nmine\n");
+    await pass(600);
+    disk = "theirs\n";
+    fireEvent.click(revertButton() as HTMLElement);
+    await pass();
+    expect(disk).toBe("theirs\n");
+    expect(box().value).toBe("one\nmine\n");
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(useAppStore.getState().lastError).toBeNull();
+  });
+});
+
+describe("FileViewer · a draft is the file until a side is picked", () => {
+  const view = () =>
+    render(<FileViewer agent={agent} path="a.ts" diffBase="head" onBack={() => {}} />);
+
+  it("shows the kept edits at once on returning, whatever disk holds now", async () => {
+    const first = view();
+    await pass();
+    type("one\nmine\n");
+    disk = "theirs\n";
+    await pass(600);
+    first.unmount();
+    await pass();
+
+    // Disk has since become something no editor would open.
+    onDisk = { binary: true };
+    view();
+    expect(box().value).toBe("one\nmine\n");
+    await pass();
+    expect(box().value).toBe("one\nmine\n");
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.queryByText("This is a binary file.")).toBeNull();
+  });
+
+  it("shows disk again once the draft is given up", async () => {
+    view();
+    await pass();
+    type("one\nmine\n");
+    disk = "theirs\n";
+    await pass(600);
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await pass();
+    expect(box().value).toBe("theirs\n");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

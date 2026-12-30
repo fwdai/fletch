@@ -60,10 +60,13 @@ export const createRewindSlice: SliceCreator<RewindSlice> = (set, get, { api }) 
               turnId,
             )
           : null;
-        // A rewind can put the checkout back: the editors over it settle first.
-        const outcome = await withEditorsSettled(agentId, () =>
-          api.rewindAgent(agentId, turnId, scope, transcript),
-        );
+        // A rewind that puts the checkout back is a tree operation: the
+        // editors over it settle first. One of the conversation alone leaves
+        // the tree, and whatever is unsaved in an editor, where it is.
+        const rewind = () => api.rewindAgent(agentId, turnId, scope, transcript);
+        const outcome = await (scope === "conversation"
+          ? rewind()
+          : withEditorsSettled(agentId, rewind));
         if (outcome.code) markCodeUndo(agentId, true);
         if (outcome.conversation_error) {
           set({ lastError: outcome.conversation_error });

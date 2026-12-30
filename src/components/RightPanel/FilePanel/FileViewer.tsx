@@ -2,9 +2,10 @@
 // itself for an image, a "no preview" message for other binary / too-large /
 // unreadable files, a loading state, or the editable FileEditor.
 import { useState } from "react";
-import type { AgentRecord, DiffBaseMode } from "@/api";
+import type { AgentRecord, CheckoutFileContents, DiffBaseMode } from "@/api";
 import { ImagePreview } from "@/components/RightPanel/ImagePreview";
 import { basename, parentDir } from "@/util/format";
+import { draftOf } from "./document";
 import { FileEditor } from "./FileEditor";
 import { useCheckoutFile } from "./useCheckoutFile";
 import { ViewerHeader } from "./ViewerHeader";
@@ -34,6 +35,25 @@ function FileLoad({
   const name = basename(path);
   const dir = parentDir(path);
   const { contents, error } = useCheckoutFile(agent.id, path, diffBase);
+
+  // Edits kept from an earlier editor over this path (a save that failed, a
+  // conflict not yet settled) are the file as far as the user is concerned:
+  // they show whatever disk holds now, even something no editor would open.
+  const draft = draftOf(agent.id, path);
+  const editor = (file: CheckoutFileContents) => (
+    <FileEditor
+      key={`${agent.id}\n${path}`}
+      agent={agent}
+      path={path}
+      name={name}
+      dir={dir}
+      file={file}
+      diffBase={diffBase}
+      onBack={onBack}
+      onReload={onReload}
+    />
+  );
+  if (draft) return editor(draft.getView().file);
 
   // A raster image has no text to edit. An SVG does, and goes to the editor,
   // which offers the preview.
@@ -87,17 +107,5 @@ function FileLoad({
     );
   }
 
-  return (
-    <FileEditor
-      key={`${agent.id}\n${path}`}
-      agent={agent}
-      path={path}
-      name={name}
-      dir={dir}
-      file={contents}
-      diffBase={diffBase}
-      onBack={onBack}
-      onReload={onReload}
-    />
-  );
+  return editor(contents);
 }

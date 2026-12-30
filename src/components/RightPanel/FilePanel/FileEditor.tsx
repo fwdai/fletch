@@ -3,7 +3,7 @@
 // Edits save themselves a beat after typing stops (⌘S saves now); Revert
 // restores the agent's version. The buffer follows the file when the tree
 // moves under it, and never overwrites a change it has not seen
-// (`useDiskSync`). The "Diff" toggle
+// (`document.ts`). The "Diff" toggle
 // swaps the editor for a read-only unified diff of the agent's changes, and an
 // SVG's "Preview" toggle for the image it draws.
 import { type KeyboardEvent, useMemo, useRef, useState } from "react";
@@ -18,7 +18,7 @@ import { useAppStore } from "@/store";
 import { bytesToBase64 } from "@/util/base64";
 import { useHljsTheme } from "@/util/codeTheme";
 import { highlightToHtml } from "@/util/highlight";
-import { useDiskSync } from "./useDiskSync";
+import { useDocument } from "./useDocument";
 import { ViewerHeader } from "./ViewerHeader";
 
 interface FileEditorProps {
@@ -47,7 +47,7 @@ export function FileEditor({
 }: FileEditorProps) {
   const treeSignal = useTreeSignal(agent, path);
   const { file, value, saveState, conflict, edit, flush, keepMine, replaceWith, discardAndReload } =
-    useDiskSync({ agentId: agent.id, path, loaded, diffBase, treeSignal, onReload });
+    useDocument({ agentId: agent.id, path, loaded, diffBase, treeSignal, onReload });
   const originalText = file.text;
   // "code" = editable view; "diff" = read-only unified diff of agent changes;
   // "preview" = the file drawn as the image it is (an SVG).
@@ -119,11 +119,12 @@ export function FileEditor({
   };
 
   const revert = async () => {
-    // Restore the agent's version on disk and in the editor. On a failed
-    // write the buffer stays: disk still holds the edits, so the editor must
-    // keep showing them rather than claim a revert that didn't happen.
-    if (await replaceWith(originalText)) requestAnimationFrame(syncScroll);
-    else setLastError(`Couldn't revert ${name}: the file could not be written.`);
+    // Restore the agent's version on disk and in the editor. A revert that
+    // didn't happen leaves the buffer as it was: the file changed under it
+    // (the conflict banner says so), or the write failed.
+    const outcome = await replaceWith(originalText);
+    if (outcome === "done") requestAnimationFrame(syncScroll);
+    else if (outcome === "failed") setLastError(`Couldn't revert ${name}: the write failed.`);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -302,7 +303,7 @@ export function FileEditor({
           </>
         )}
         <span className="fp-meta-grow"></span>
-        {!diffView && editedFromAgent && (
+        {!diffView && editedFromAgent && !conflict && (
           <button
             className="fp-meta-btn iflex-center"
             title="Discard edits, restore the agent's version"

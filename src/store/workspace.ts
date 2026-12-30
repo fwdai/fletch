@@ -45,6 +45,7 @@ import { dropShellBuffer } from "@/pty/buffers";
 import { createKeyedQueue } from "@/util/keyedQueue";
 import { adoptSpawnedAgent } from "./adoptSpawnedAgent";
 import { interruptedAgents } from "./interrupted";
+import { discardEditors } from "./openEditors";
 import {
   applyPendingHides,
   clearPendingHide,
@@ -875,6 +876,8 @@ export const createWorkspaceSlice: SliceCreator<WorkspaceSlice> = (set, get, eng
       }));
       try {
         await api.archiveAgent(id);
+        // Its checkout is gone, and with it anything an editor still held.
+        discardEditors(id);
       } catch (e) {
         // The backend refused (already archived, or mid-turn), so nothing was
         // archived: withdraw the hide and put the row back.
