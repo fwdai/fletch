@@ -161,10 +161,16 @@ impl MessageQueue {
         self.parked.remove(agent_id);
     }
 
+    /// Whether the user stopped the agent and has not sent since
+    /// ([`Self::park`]): nothing of theirs may start until they do.
+    pub fn is_stopped(&self, agent_id: &str) -> bool {
+        self.parked.contains(agent_id)
+    }
+
     /// Whether the agent has queued messages that wait for the user's next
     /// send.
     pub fn is_parked(&self, agent_id: &str) -> bool {
-        self.parked.contains(agent_id) && !self.is_empty(agent_id)
+        self.is_stopped(agent_id) && !self.is_empty(agent_id)
     }
 
     pub fn is_empty(&self, agent_id: &str) -> bool {

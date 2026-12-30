@@ -516,6 +516,25 @@ pub fn probe_account(provider: &str, id: &str) -> Result<(AuthStatus, Option<Str
     Ok((probe.status, probe.detail))
 }
 
+/// Refuse an account (`None` for the default) whose login the probe reads as
+/// signed out, as a sign-in owed. The one rule for it, asked wherever an
+/// agent is about to run on the account: at a launch, and ahead of every
+/// turn of a runner that outlives its login (codex). `Unknown` is let
+/// through: the run is the final word, and a wrong refusal would send the
+/// user chasing a login they already have. Blocking: a Keychain presence
+/// check or a file read.
+pub fn ensure_signed_in(provider: &str, account: Option<&str>) -> Result<()> {
+    let id = account.unwrap_or(DEFAULT_ACCOUNT);
+    let (status, detail) = probe_account(provider, id)?;
+    if status != AuthStatus::SignedOut {
+        return Ok(());
+    }
+    let why = detail.map(|d| format!(" ({d})")).unwrap_or_default();
+    Err(Error::SignInOwed(format!(
+        "The `{id}` account isn't signed in{why}. Sign in under Settings → Providers."
+    )))
+}
+
 /// `provider`'s credential variables set in the app's env or the user's login
 /// shell: what signs the default account in with no stored login, and what no
 /// logout can clear. Names only; the values are tested for emptiness, never

@@ -309,6 +309,33 @@ impl CodexHome {
         Ok(this)
     }
 
+    /// What every turn of the runner does on the host first. The launch read
+    /// the account's login before it made the runner; each turn reads it
+    /// again by the same rule (`accounts::ensure_signed_in`), since the
+    /// runner outlives a sign-out, and then writes the turn's credential. A
+    /// login gone since the launch refuses the turn as a sign-in owed rather
+    /// than letting the CLI run without one, and takes the workspace's copy
+    /// of the old credential with it.
+    fn turn_prep(self, account: Option<&str>) -> TurnPrep {
+        let account = account
+            .filter(|id| !accounts::is_default(id))
+            .map(str::to_string);
+        std::sync::Arc::new(move || {
+            match accounts::ensure_signed_in("codex", account.as_deref()) {
+                Ok(()) => self.write_credential(),
+                Err(owed) => {
+                    // Signed out: the copy of the old login this workspace
+                    // ran on goes too, as it does when a refresh is refused
+                    // (`codex_home::write_launch_credential`).
+                    if owed.owes_sign_in() {
+                        codex_home::write_launch(&self.overlay, None)?;
+                    }
+                    Err(owed)
+                }
+            }
+        })
+    }
+
     fn write_credential(&self) -> Result<()> {
         codex_home::write_launch_credential(
             &self.source,
@@ -617,10 +644,7 @@ impl Agent {
         // Every turn is a fresh process, so every turn gets a fresh
         // credential: the host writes it, then the engine's own step takes
         // it where the agent runs (a box ships the file into its guest).
-        let host_before_turn = codex.map(|codex| {
-            let codex = std::sync::Arc::new(codex);
-            std::sync::Arc::new(move || codex.write_credential()) as TurnPrep
-        });
+        let host_before_turn = codex.map(|codex| codex.turn_prep(spec.account.as_deref()));
         let before_turn = chain_turn_prep(host_before_turn, engine_before_turn);
 
         tracing::info!(
@@ -875,6 +899,38 @@ mod tests {
 
     /// The default account's login is copied from a `CODEX_HOME` only the
     /// login shell exports, the home the user's own codex runs from.
+    /// The runner outlives a sign-out, so each turn reads the account's login
+    /// again, by the launch's own rule. With the login there the turn gets
+    /// its credential; with the account signed out since the launch (its
+    /// `auth.json` removed) the turn is refused as a sign-in owed, and the
+    /// CLI is not run without one.
+    #[test]
+    fn a_codex_turn_is_refused_once_its_account_is_signed_out() {
+        accounts::with_test_root(|root| {
+            let td = tempfile::tempdir().unwrap();
+            let home = td.path().join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            let account = root.join("codex").join("work");
+            std::fs::create_dir_all(&account).unwrap();
+            std::fs::write(account.join("auth.json"), far_future_login().to_string()).unwrap();
+            let overlay = codex_home::overlay_in(&td.path().join("w"));
+            let codex = CodexHome::prepare_at(overlay.clone(), Some(&account), &home, None)
+                .expect("launched while signed in");
+            let before_turn = codex.turn_prep(Some("work"));
+
+            before_turn().expect("signed in: the turn gets its credential");
+            assert!(overlay.join("auth.json").exists());
+
+            std::fs::remove_file(account.join("auth.json")).unwrap();
+            let refused = before_turn().unwrap_err();
+            assert!(refused.owes_sign_in(), "{refused}");
+            assert!(
+                !overlay.join("auth.json").exists(),
+                "the old credential does not stay in the workspace"
+            );
+        });
+    }
+
     #[test]
     fn a_default_codex_launch_copies_the_login_from_the_login_shells_codex_home() {
         let td = tempfile::tempdir().unwrap();

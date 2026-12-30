@@ -978,14 +978,29 @@ async fn launchable(
     dir: &Path,
     provider: &str,
 ) -> (Arc<Supervisor>, Arc<EngineCtx>, tempfile::TempDir, PathBuf) {
-    let (ctx, _sink, db_dir) = crate::host::ctx::test_ctx();
+    let (sup, ctx, _sink, db_dir, log) = launchable_heard(dir, provider).await;
+    (sup, ctx, db_dir, log)
+}
+
+/// [`launchable`], with the sink its events go to.
+async fn launchable_heard(
+    dir: &Path,
+    provider: &str,
+) -> (
+    Arc<Supervisor>,
+    Arc<EngineCtx>,
+    Arc<RecordingSink>,
+    tempfile::TempDir,
+    PathBuf,
+) {
+    let (ctx, sink, db_dir) = crate::host::ctx::test_ctx();
     let (sup, log) = supervisor_over(&ctx, dir);
     let checkout = committed_repo(dir, "repo").await;
     let mut record = record_in_checkouts(&sup, AGENT, std::slice::from_ref(&checkout));
     record.provider = provider.into();
     record.account = accounts::supports_accounts(provider).then(|| "work".into());
     sup.workspace.add_agent(&mut record).unwrap();
-    (sup, ctx, db_dir, log)
+    (sup, ctx, sink, db_dir, log)
 }
 
 /// A supervisor over `ctx`'s database, as a boot makes it: the messages
@@ -1646,6 +1661,110 @@ fn a_sign_in_delivers_what_a_provider_without_accounts_held() {
         assert_eq!(sup.workspace.agent(AGENT).unwrap().last_error, None);
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         assert_eq!(handed(&log, HELD, 1).await, 1, "and only once");
+    });
+}
+
+/// A codex session whose login goes between two turns: codex's credential
+/// step ahead of the turn refuses the hand-off. The agent then waits for the
+/// sign-in exactly as one whose launch was refused does (the same state, so
+/// the same prompt to its user): no process, the message held. The sign-in
+/// launches it and delivers the message, once.
+#[test]
+fn a_login_gone_between_turns_waits_for_the_sign_in_and_carries_on() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.join("codex").join("work")).unwrap();
+        let (sup, ctx, sink, _db, relaunched) = launchable_heard(td.path(), "codex").await;
+        // The session's runner, up since its launch, on a login that goes
+        // after its first turn.
+        let log = td.path().join("turns.log");
+        let signed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let login = signed_out.clone();
+        let runner = Agent::per_turn_process(
+            &log,
+            td.path(),
+            Arc::new(
+                move || match login.load(std::sync::atomic::Ordering::SeqCst) {
+                    true => Err(Error::SignInOwed("codex is signed out".into())),
+                    false => Ok(()),
+                },
+            ),
+        );
+        sup.agents.lock().insert(AGENT.into(), Arc::new(runner));
+        sup.statuses.lock().insert(AGENT.into(), AgentStatus::Idle);
+        let send = |turn_id: &'static str, text: &'static str| {
+            sup.clone()
+                .send_user_message(&ctx, AGENT, turn_id, text, &[])
+        };
+
+        assert!(!send("t-1", "the first turn").await.unwrap(), "delivered");
+        assert_eq!(handed(&log, "the first turn", 1).await, 1);
+        crate::supervisor::transition_active(&sup, &ctx, AGENT, AgentStatus::Idle);
+
+        signed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut statuses = sup.subscribe_status();
+        let heard_before = sink.events().len();
+        assert!(send("t-2", HELD).await.unwrap(), "held");
+        // Said once: the refused hand-off is the answer, and the send does
+        // not launch into the same refusal behind it. The turn it opened
+        // goes straight to the ask: an idle in between would read, to a
+        // phone's alerts and to a workflow waiting on the turn, as the turn
+        // having completed.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let mut said = Vec::new();
+        while let Ok(event) = statuses.try_recv() {
+            said.push(event.status);
+        }
+        assert_eq!(said, [AgentStatus::Running, AgentStatus::Error]);
+        let heard: Vec<String> = sink.events()[heard_before..]
+            .iter()
+            .filter(|(name, _)| name == "agent:status")
+            .map(|(_, status)| status["status"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            heard.first().map(String::as_str),
+            Some("running"),
+            "{heard:?}"
+        );
+        assert!(
+            heard[1..].iter().all(|status| status == "error"),
+            "{heard:?}"
+        );
+        assert_eq!(sup.status_of(AGENT), Some(AgentStatus::Error));
+        assert_eq!(
+            sup.workspace
+                .read_history_turns(AGENT)
+                .unwrap()
+                .last()
+                .map(|t| (t.started_at, t.outcome.clone())),
+            Some((None, None)),
+            "no turn is recorded for a prompt that was never handed over"
+        );
+
+        let record = sup.agent_record(AGENT).unwrap();
+        assert_eq!(record.error_kind.as_deref(), Some("auth"), "{record:?}");
+        assert!(sup.agents.lock().is_empty(), "the runner is retired");
+        assert_eq!(sup.message_queue.lock().turn_ids(AGENT), ["t-2"]);
+        assert_eq!(pending(&sup), ["t-2"]);
+        assert!(!held_was_handed(&log) && !held_was_handed(&relaunched));
+
+        // Sending again while still signed out is the user trying again: it
+        // does launch, and is refused at the login gate.
+        assert!(send("t-3", "trying again").await.unwrap(), "held");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        wait_for_status(&sup, AgentStatus::Error).await;
+        assert!(!held_was_handed(&relaunched));
+
+        sign_in(&root, "codex", "work");
+        let resumed = sup.sign_in_ended(&ctx, "codex", Some("work"), true).await;
+
+        assert_eq!(resumed.unwrap(), 1);
+        assert_eq!(handed(&relaunched, HELD, 1).await, 1);
+        assert_eq!(sup.workspace.agent(AGENT).unwrap().last_error, None);
+        assert_eq!(sup.status_of(AGENT), Some(AgentStatus::Running));
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert_eq!(handed(&relaunched, HELD, 1).await, 1, "and only once");
+        assert!(!held_was_handed(&log));
     });
 }
 

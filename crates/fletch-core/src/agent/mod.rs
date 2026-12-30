@@ -102,6 +102,49 @@ impl Agent {
         })
     }
 
+    /// A per-turn agent for a test: each turn runs `before_turn` on the host
+    /// and then appends its prompt to `log`, as a line. A failing
+    /// `before_turn` fails the hand-off before any process is made, the way
+    /// codex's credential step does.
+    pub(crate) fn per_turn_process(
+        log: &std::path::Path,
+        cwd: &std::path::Path,
+        before_turn: crate::exec_session::TurnPrep,
+    ) -> Self {
+        use crate::exec_session::{ExecCallbacks, ExecSpawn};
+        let append = format!("printf '%s\\n' \"$1\" >> '{}'", log.display());
+        let session = ExecSession::new(
+            ExecSpawn {
+                program: "/bin/sh".into(),
+                launcher_args: crate::sandbox::LauncherArgs::Prefix(vec![
+                    "-c".into(),
+                    append,
+                    "turn".into(),
+                ]),
+                cwd: cwd.to_path_buf(),
+                session_id: None,
+                stdout_is_json: false,
+                env: vec![],
+                env_remove: Vec::new(),
+                kill_plan: crate::sandbox::KillHandle::ProcessGroup,
+                after_exit: None,
+                before_turn: Some(before_turn),
+            },
+            |prompt: &str, _: Option<&str>, _: Option<&str>, _: Option<&str>| {
+                vec![prompt.to_string()]
+            },
+            |_: &serde_json::Value| None,
+            ExecCallbacks {
+                on_event: |_| {},
+                on_session_id: |_| {},
+                on_exit: |_| {},
+            },
+        );
+        Self::PerTurn(PerTurnAgent {
+            session: Box::new(session),
+        })
+    }
+
     /// [`Agent::over_process`] for a process that takes whatever it is handed
     /// and ignores it.
     pub(crate) fn idle_process(cwd: &std::path::Path, login_expires_at_ms: Option<i64>) -> Self {

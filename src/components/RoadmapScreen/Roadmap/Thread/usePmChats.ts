@@ -28,6 +28,7 @@ import {
 } from "@/api";
 import { useEngine } from "@/api/engine";
 import { resolveAgentSpawnProfile, resolveBaseBranch } from "@/helpers";
+import { failurePatch } from "@/helpers/signIn";
 import { PROJECT_MANAGER_NAME, PROJECT_MANAGER_PRESET } from "@/starterPack";
 import { listCustomAgents } from "@/storage/customAgents";
 import { type HostStore, useAppStore, useHostStore } from "@/store";
@@ -255,7 +256,7 @@ export function usePmChats(projectId: string | null, repoPath: string): PmChatsS
 
   useEffect(() => {
     const offStatus = events.onAgentStatus((e) =>
-      patch(e.agent_id, { status: e.status, last_error: e.last_error }),
+      patch(e.agent_id, { status: e.status, ...failurePatch(e) }),
     );
     const offTask = events.onAgentTask((e) => patch(e.agent_id, { task: e.task }));
     return () => {

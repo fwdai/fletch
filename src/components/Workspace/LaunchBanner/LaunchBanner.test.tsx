@@ -21,7 +21,9 @@ const agent = (over: Partial<AgentRecord> = {}): AgentRecord => ({
 });
 
 describe("LaunchBanner", () => {
-  it("offers the sign-in when the account's login is what stopped the agent", () => {
+  // An expired session is the agent waiting for its user, not a failure:
+  // one sentence, one button, nothing of the host's error text.
+  it("asks for the sign-in when the session expired, and shows no error", () => {
     const { container } = render(
       <LaunchBanner
         agent={agent({
@@ -32,14 +34,22 @@ describe("LaunchBanner", () => {
       />,
     );
     const text = container.textContent ?? "";
-    expect(text).toContain("Claude Code account work needs you to sign in");
-    expect(text).toContain("Sign in");
-    expect(text).toContain("Try again");
+    expect(text).toContain("It looks like your Claude Code session for work has expired.");
+    expect(text).toContain("Sign in to continue.");
+    expect(container.querySelectorAll("button")).toHaveLength(1);
+    expect(container.querySelector("button")?.textContent).toBe("Sign in");
+    expect(text).not.toContain("Sign-in needed");
     expect(text).not.toContain("stopped unexpectedly");
+    expect(text).not.toContain("Try again");
   });
 
-  // Nothing sees a credential set up by hand, so nothing can promise to
-  // carry on from it: the host's instructions, and Try again.
+  it("names the provider alone for its default login", () => {
+    const { container } = render(<LaunchBanner agent={agent({ error_kind: "auth" })} />);
+    expect(container.textContent).toContain("It looks like your Claude Code session has expired.");
+  });
+
+  // Nothing sees a credential set up by hand, so nothing can carry on from
+  // it by itself: the host's instructions, and Try again.
   it("gives a provider with no sign-in command the host's instructions and Try again", () => {
     const setup =
       "Sign-in needed: No Pi credentials for Linux VMs. Sign in with `pi` on the host (writes ~/.pi/agent/auth.json) or set a provider API key (e.g. ANTHROPIC_API_KEY or OPENAI_API_KEY).";
@@ -48,23 +58,10 @@ describe("LaunchBanner", () => {
     );
     const text = container.textContent ?? "";
     expect(text).toContain(setup);
-    expect(text).toContain("click Try again once that is set up");
-    expect(text).not.toContain("as soon as you are signed in");
+    expect(text).toContain("Pi needs a credential");
+    expect(text).toContain("Try again once that is set up");
+    expect(text).not.toContain("session has expired");
     expect(text).toContain("Providers settings");
-  });
-
-  it("promises to carry on by itself only after a sign-in a host runs", () => {
-    const { container } = render(
-      <LaunchBanner agent={agent({ error_kind: "auth", last_error: "Sign-in needed: gone" })} />,
-    );
-    const text = container.textContent ?? "";
-    expect(text).toContain("as soon as you are signed in");
-    expect(text).not.toContain("Sign-in needed: gone");
-  });
-
-  it("names the provider alone for its default login", () => {
-    const { container } = render(<LaunchBanner agent={agent({ error_kind: "auth" })} />);
-    expect(container.textContent).toContain("Claude Code needs you to sign in");
   });
 
   it("reports any other failure with its reason and a Resume", () => {

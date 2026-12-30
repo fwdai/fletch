@@ -1,5 +1,6 @@
 import type { AgentRecord } from "@desktop/api/types/agent";
 import { Icon } from "@desktop/components/Icon";
+import { needsSignIn, SIGN_IN_TO_CONTINUE } from "@desktop/helpers/signIn";
 import { agentTitle } from "@desktop/util/agentTitle";
 import type { MouseEvent } from "react";
 import { isAgentBusy, STATUS_LABEL } from "../../lib/agents";
@@ -42,13 +43,16 @@ export function AgentRow({
   const working = busy || subagents.running > 0;
   const elapsed = elapsedSec(startedAt, now);
 
+  // Waiting for its user to sign in, which is no failure (`needsSignIn`):
+  // every part of the row that shows the status asks this first.
+  const signIn = needsSignIn(agent);
   const badge =
-    agent.status === "error" ? (
+    agent.status === "error" && !signIn ? (
       <span className="hand err">
         <Icon name="alert" size={11} strokeWidth={1.8} />
         error
       </span>
-    ) : pending > 0 ? (
+    ) : pending > 0 || signIn ? (
       <span className="hand">
         <Icon name="hand" size={11} strokeWidth={1.8} />
         needs you
@@ -71,7 +75,11 @@ export function AgentRow({
   const sub = [
     agent.name,
     host,
-    agent.status === "error" ? (agent.last_error ?? "Run paused") : null,
+    signIn
+      ? SIGN_IN_TO_CONTINUE
+      : agent.status === "error"
+        ? (agent.last_error ?? "Run paused")
+        : null,
   ]
     .filter((part) => part != null)
     .join(" · ");
@@ -79,7 +87,7 @@ export function AgentRow({
   return (
     <button type="button" className="ag" onClick={onClick}>
       <span className="st">
-        <StatusDot status={working && !busy ? "running" : agent.status} />
+        <StatusDot status={signIn ? "waiting" : working && !busy ? "running" : agent.status} />
       </span>
       <div className="main">
         <div className="name">
@@ -115,7 +123,9 @@ export function AgentRow({
         ) : (
           <span />
         )}
-        <span>{working ? STATUS_LABEL.running : STATUS_LABEL[agent.status]}</span>
+        <span>
+          {working ? STATUS_LABEL.running : signIn ? "Needs you" : STATUS_LABEL[agent.status]}
+        </span>
       </div>
     </button>
   );

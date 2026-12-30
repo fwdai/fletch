@@ -1,4 +1,5 @@
-import { type AgentRecord, SIGN_IN_ERROR } from "@/api";
+import type { AgentRecord } from "@/api";
+import { needsSignIn } from "@/helpers/signIn";
 import { CrashBanner } from "./CrashBanner";
 import { SignInBanner } from "./SignInBanner";
 
@@ -7,9 +8,5 @@ import { SignInBanner } from "./SignInBanner";
  *  the sign-in; anything else, a host too old to say included, is a failure
  *  of the process and gets the reason and a Resume. */
 export function LaunchBanner({ agent }: { agent: AgentRecord }) {
-  return agent.error_kind === SIGN_IN_ERROR ? (
-    <SignInBanner agent={agent} />
-  ) : (
-    <CrashBanner agent={agent} />
-  );
+  return needsSignIn(agent) ? <SignInBanner agent={agent} /> : <CrashBanner agent={agent} />;
 }

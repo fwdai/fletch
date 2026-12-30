@@ -77,10 +77,16 @@ impl Supervisor {
             self.open_turns.lock().remove(agent_id);
         }
         self.open_turn(ctx, agent_id);
+        let waited_on_sign_in = self.waits_on_sign_in(agent_id);
         let queued = self
             .clone()
             .route_user_message(ctx, &record, turn_id, text, attachments)
             .await;
+        // A send that itself ran into the missing login has its answer, said
+        // once: it does not launch into the same refusal. One sent to an
+        // agent already waiting on the sign-in is the user trying again, and
+        // does.
+        let just_refused = !waited_on_sign_in && self.waits_on_sign_in(agent_id);
         // Every arm of the routing holds the message rather than dropping it,
         // but holding only helps if something will eventually come along to
         // deliver it. When no process is live at all there is no such boundary
@@ -88,7 +94,7 @@ impl Supervisor {
         // when it last went idle — so revive it and flush. Without this the
         // message sits in the queue until the user gives up: no turn ever
         // starts, and each retry only grows the backlog.
-        if matches!(queued, Ok(true)) && self.needs_revive(agent_id) {
+        if matches!(queued, Ok(true)) && !just_refused && self.needs_revive(agent_id) {
             self.clone().revive_and_flush(ctx, agent_id);
         } else {
             // Delivered (the agent is busy, and this is a no-op), or held with
@@ -198,15 +204,7 @@ impl Supervisor {
             // at any turn's start (`mark_user_turn_started`); one made while
             // the session comes back still holds it.
             self.interrupted.lock().remove(agent_id);
-            // Its row, as a delivery writes it: a client that reads the
-            // history meanwhile, or after a revive that fails, still has it.
-            if let Err(e) =
-                self.workspace
-                    .insert_user_turn(agent_id, &msg.turn_id, &msg.text, &msg.attachments)
-            {
-                tracing::warn!(error = %e, agent_id, "persist outgoing user turn failed");
-            }
-            self.persist_and_enqueue(agent_id, msg);
+            self.hold_accepted(agent_id, msg);
             return Ok(true);
         }
         let delivery = decide_delivery(busy, mode, live_closed, queue_nonempty);
@@ -234,8 +232,11 @@ impl Supervisor {
                     // because the agent went busy outside the delivery lock
                     // while it was checkpointed (see `deliver_as_turn`).
                     tracing::warn!(error = %e, agent_id, "deliver-now failed; re-queueing");
-                    self.persist_and_enqueue(agent_id, msg);
-                    flush_queued(&self, ctx, agent_id).await?
+                    self.hold_accepted(agent_id, msg);
+                    // A delivery that ended in a sign-in owed has its answer:
+                    // the agent waits for its user, and trying again now
+                    // would only meet the same login (`rest_for_sign_in`).
+                    e.owes_sign_in() || flush_queued(&self, ctx, agent_id).await?
                 } else {
                     false
                 }
@@ -502,6 +503,20 @@ impl Supervisor {
         out
     }
 
+    /// Hold a message accepted for an agent that was not busy, in place of
+    /// the delivery it would have had, with its turn row as that delivery
+    /// writes it: a client that reads the history while it is held (stopped,
+    /// or waiting for a launch or a sign-in) still has the prompt, once.
+    fn hold_accepted(&self, agent_id: &str, msg: PendingMsg) {
+        if let Err(e) =
+            self.workspace
+                .insert_user_turn(agent_id, &msg.turn_id, &msg.text, &msg.attachments)
+        {
+            tracing::warn!(error = %e, agent_id, "persist outgoing user turn failed");
+        }
+        self.persist_and_enqueue(agent_id, msg);
+    }
+
     /// Hold a message at the back of the agent's queue.
     fn persist_and_enqueue(&self, agent_id: &str, msg: PendingMsg) {
         self.change_queue(agent_id, |queue| queue.enqueue(agent_id, msg));
@@ -630,6 +645,13 @@ pub(super) fn mark_user_turn_started(
 /// the message durably, hand it to the agent, and mark the turn started. The
 /// pre-existing send path, now shared by the direct-send and queue-flush routes.
 /// Runs under the caller's delivery lock (`Supervisor::delivery_locks`).
+///
+/// This is the one place a message is handed to an agent, so everything that
+/// belongs to a hand-off happens here, in this order: the wait (the
+/// checkpoint), then a fresh look at what may have changed during it (the
+/// project, a turn already running, the user's stop), then the turn opened
+/// and the attempt put on record, and only then the hand-off. A hand-off that
+/// fails takes the last two back. On any error the caller holds the message.
 async fn deliver_as_turn(
     sup: &Arc<Supervisor>,
     ctx: &Arc<EngineCtx>,
@@ -652,6 +674,13 @@ async fn deliver_as_turn(
     // under; the caller then holds the message for the next turn boundary.
     if sup.is_busy(agent_id) {
         return Err(Error::Other("a turn is already in progress".into()));
+    }
+    // Nor one the user stopped while it was on its way here. Whoever took the
+    // message read the stop before the checkpoint; this is the same question
+    // after it. Held by the caller, it is a stopped message like any other,
+    // and the user's next message releases it.
+    if sup.message_queue.lock().is_stopped(agent_id) {
+        return Err(Error::Other("stopped before its turn started".into()));
     }
     // The previous turn is in `session_records` by now; from here the live
     // buffer holds this one (see `live_turn`). Emptied *before* the message
@@ -682,13 +711,28 @@ async fn deliver_as_turn(
     // would otherwise leave the agent Running with nothing left to end it.
     let resting = sup.live_status(agent_id);
     mark_user_turn_started(sup, ctx, agent_id, Some(&msg.turn_id));
+    // On record before the process has it, like the open turn and for the
+    // same reason: a rejection of this attempt, however fast, is read against
+    // this attempt (`Supervisor::delivered_turn`).
+    let attempt_before = sup.remember_turn(agent_id, msg);
     if let Err(e) = sup.deliver_user_message(agent_id, &msg.turn_id, &msg.text, &msg.attachments) {
-        // Nothing was handed over, so nothing ran: back to rest without the
-        // turn-end side effects, for the caller's re-queue to retry against.
-        sup.revert_turn_start(ctx, agent_id, &msg.turn_id, resting);
+        // Nothing was handed over, so nothing ran, and the caller holds the
+        // message. Where the agent rests now depends on why.
+        sup.restore_turn(agent_id, attempt_before);
+        if e.owes_sign_in() {
+            // Refused for want of a login (codex reads its account ahead of
+            // every turn): no passing failure. The agent goes from the turn
+            // it opened straight to waiting for the sign-in, and is never
+            // announced as idle in between, which would read as the turn
+            // having completed.
+            sup.rest_for_sign_in(ctx, agent_id, &msg.turn_id, &e);
+        } else {
+            // Back to rest without the turn-end side effects, for the
+            // caller's re-queue to retry against.
+            sup.revert_turn_start(ctx, agent_id, &msg.turn_id, resting);
+        }
         return Err(e);
     }
-    sup.remember_turn(agent_id, msg);
     on_first_user_message(
         sup.clone(),
         ctx.clone(),
@@ -1628,20 +1672,13 @@ mod tests {
         assert_eq!(sup.message_queue.lock().turn_ids("yosemite"), ["t-next"]);
     }
 
-    /// A per-turn agent mid-turn, with a follow-up already queued behind
-    /// the turn, and the file its process appends what it is handed to. The
-    /// process outlives an interrupt, as an agent's does: a stop ends the
-    /// turn, not the session.
-    async fn mid_turn_with_a_follow_up(
+    /// Give `yosemite` an idle process that appends what it is handed to the
+    /// file returned, and that outlives an interrupt, as an agent's does: a
+    /// stop ends the turn, not the session.
+    async fn process_that_outlives_a_stop(
+        sup: &Supervisor,
         dir: &std::path::Path,
-        ctx: &Arc<EngineCtx>,
-    ) -> (Arc<Supervisor>, std::path::PathBuf) {
-        let checkout = committed_repo(dir, "repo").await;
-        let sup = Arc::new(test_supervisor());
-        ctx.set_supervisor(sup.clone());
-        let mut record = record_in_checkouts(&sup, "yosemite", std::slice::from_ref(&checkout));
-        record.provider = "opencode".into();
-        sup.workspace.add_agent(&mut record).unwrap();
+    ) -> std::path::PathBuf {
         let log = dir.join("handed.log");
         let process = Agent::over_process(
             std::path::Path::new("/bin/sh"),
@@ -1662,6 +1699,183 @@ mod tests {
         sup.statuses
             .lock()
             .insert("yosemite".into(), AgentStatus::Idle);
+        log
+    }
+
+    /// `yosemite` idle on such a process, with one message held for it.
+    async fn idle_with_a_held_message(
+        dir: &std::path::Path,
+        ctx: &Arc<EngineCtx>,
+    ) -> (Arc<Supervisor>, std::path::PathBuf) {
+        let (sup, _) = idle_agent_in(dir).await;
+        ctx.set_supervisor(sup.clone());
+        let log = process_that_outlives_a_stop(&sup, dir).await;
+        sup.persist_and_enqueue("yosemite", msg(FIRST, "held for the agent"));
+        (sup, log)
+    }
+
+    /// The message is still held and stopped, its turn never opened, and
+    /// nothing reached the process; the user's next message then sends both.
+    async fn the_stop_held_it(sup: &Arc<Supervisor>, ctx: &Arc<EngineCtx>, log: &std::path::Path) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let handed_so_far = std::fs::read_to_string(log).unwrap_or_default();
+        assert!(
+            !handed_so_far.contains("held for the agent"),
+            "{handed_so_far}"
+        );
+        assert_eq!(sup.message_queue.lock().turn_ids("yosemite"), [FIRST]);
+        assert!(sup.message_queue.lock().is_parked("yosemite"));
+        assert_eq!(sup.live_status("yosemite"), Some(AgentStatus::Idle));
+        assert_eq!(sup.workspace.read_all_pending_messages().unwrap().len(), 1);
+
+        sup.clone()
+            .send_user_message(ctx, "yosemite", SECOND, "sent again", &[])
+            .await
+            .unwrap();
+        assert_eq!(handed(log, "held for the agent", 1).await, 1);
+        assert_eq!(handed(log, "sent again", 1).await, 1);
+    }
+
+    /// A stop that lands while a scheduled delivery waits its turn for the
+    /// agent holds the message: the delivery reads the stop when it takes the
+    /// message, not when it was scheduled.
+    #[tokio::test]
+    async fn a_stop_while_a_delivery_waits_its_turn_holds_the_message() {
+        let td = tempfile::tempdir().unwrap();
+        let (ctx, _sink, _dir) = crate::host::ctx::test_ctx();
+        let (sup, log) = idle_with_a_held_message(td.path(), &ctx).await;
+
+        let delivering = sup.lock_delivery("yosemite").await;
+        drain_message_queue(&sup, &ctx, "yosemite");
+        sup.clone()
+            .stop_agent(ctx.clone(), "yosemite")
+            .await
+            .unwrap();
+        drop(delivering);
+
+        the_stop_held_it(&sup, &ctx, &log).await;
+    }
+
+    /// A stop that lands while the message is on its way, during the
+    /// checkpoint ahead of its turn, holds it too: the hand-off asks again
+    /// after the wait.
+    #[tokio::test]
+    async fn a_stop_during_the_checkpoint_holds_the_message() {
+        let td = tempfile::tempdir().unwrap();
+        let (ctx, _sink, _dir) = crate::host::ctx::test_ctx();
+        let (sup, log) = idle_with_a_held_message(td.path(), &ctx).await;
+
+        // The flush runs up to its first wait, the checkpoint's git; the
+        // stop lands there, and the flush goes on from it.
+        let (flushed, stopped) = tokio::join!(
+            flush_queued(&sup, &ctx, "yosemite"),
+            sup.clone().stop_agent(ctx.clone(), "yosemite"),
+        );
+        stopped.unwrap();
+        assert!(flushed.unwrap(), "held, not sent");
+
+        the_stop_held_it(&sup, &ctx, &log).await;
+    }
+
+    /// The same for a message sent straight to an idle agent: stopped during
+    /// its checkpoint, it is held as a stopped message rather than sent.
+    #[tokio::test]
+    async fn a_stop_during_the_checkpoint_of_a_direct_send_holds_it() {
+        let td = tempfile::tempdir().unwrap();
+        let (ctx, _sink, _dir) = crate::host::ctx::test_ctx();
+        let (sup, _) = idle_agent_in(td.path()).await;
+        ctx.set_supervisor(sup.clone());
+        let log = process_that_outlives_a_stop(&sup, td.path()).await;
+
+        let direct = msg(FIRST, "held for the agent");
+        let (sent, stopped) = tokio::join!(
+            deliver_as_turn(&sup, &ctx, "yosemite", &direct),
+            sup.clone().stop_agent(ctx.clone(), "yosemite"),
+        );
+        stopped.unwrap();
+        assert!(sent.is_err(), "refused at the hand-off");
+        // As the send that asked for it does with a refused delivery.
+        sup.hold_accepted("yosemite", msg(FIRST, "held for the agent"));
+        assert!(flush_queued(&sup, &ctx, "yosemite").await.unwrap(), "held");
+        // The prompt is still in the chat for a client that reloads it.
+        assert_eq!(
+            rows(&sup),
+            [(FIRST.to_string(), "held for the agent".to_string())]
+        );
+
+        the_stop_held_it(&sup, &ctx, &log).await;
+    }
+
+    /// The attempt is on record before the agent has the message, so an
+    /// answer to it, however fast, is read against it and not the attempt
+    /// before; a hand-off that fails leaves the record as it was.
+    #[tokio::test]
+    async fn the_attempt_is_on_record_before_the_agent_has_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let td = tempfile::tempdir().unwrap();
+        let (ctx, _sink, _dir) = crate::host::ctx::test_ctx();
+        let (sup, _) = idle_agent_in(td.path()).await;
+        // What is on record at the moment of each hand-off, read from the
+        // step every turn runs ahead of its process.
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let refuse = Arc::new(AtomicBool::new(false));
+        let (record, on_record, refusing) = (Arc::downgrade(&sup), seen.clone(), refuse.clone());
+        let agent = Agent::per_turn_process(
+            &td.path().join("turns.log"),
+            td.path(),
+            Arc::new(move || {
+                let attempt = record
+                    .upgrade()
+                    .and_then(|sup| sup.delivered_turn("yosemite"));
+                on_record.lock().push(attempt.map(|turn| turn.text));
+                match refusing.load(Ordering::SeqCst) {
+                    true => Err(Error::Other("no hand-off".into())),
+                    false => Ok(()),
+                }
+            }),
+        );
+        sup.agents.lock().insert("yosemite".into(), Arc::new(agent));
+        sup.statuses
+            .lock()
+            .insert("yosemite".into(), AgentStatus::Idle);
+        sup.remember_turn("yosemite", &msg("t-before", "the turn before"));
+
+        deliver_as_turn(&sup, &ctx, "yosemite", &msg(FIRST, "a merged retry"))
+            .await
+            .unwrap();
+        assert_eq!(*seen.lock(), [Some("a merged retry".to_string())]);
+
+        transition_active(&sup, &ctx, "yosemite", AgentStatus::Idle);
+        refuse.store(true, Ordering::SeqCst);
+        let never = msg(SECOND, "never handed over");
+        let refused = deliver_as_turn(&sup, &ctx, "yosemite", &never).await;
+        assert!(refused.is_err());
+        assert_eq!(
+            seen.lock().last().unwrap().as_deref(),
+            Some("never handed over")
+        );
+        assert_eq!(
+            sup.delivered_turn("yosemite")
+                .map(|turn| turn.text)
+                .as_deref(),
+            Some("a merged retry"),
+            "the last turn the agent was actually given"
+        );
+    }
+
+    /// A per-turn agent mid-turn, with a follow-up already queued behind
+    /// the turn, and the file its process appends what it is handed to.
+    async fn mid_turn_with_a_follow_up(
+        dir: &std::path::Path,
+        ctx: &Arc<EngineCtx>,
+    ) -> (Arc<Supervisor>, std::path::PathBuf) {
+        let checkout = committed_repo(dir, "repo").await;
+        let sup = Arc::new(test_supervisor());
+        ctx.set_supervisor(sup.clone());
+        let mut record = record_in_checkouts(&sup, "yosemite", std::slice::from_ref(&checkout));
+        record.provider = "opencode".into();
+        sup.workspace.add_agent(&mut record).unwrap();
+        let log = process_that_outlives_a_stop(&sup, dir).await;
         mark_user_turn_started(&sup, ctx, "yosemite", None);
         let held = sup
             .clone()

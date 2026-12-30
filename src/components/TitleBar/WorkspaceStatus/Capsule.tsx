@@ -38,7 +38,7 @@ export function Capsule({ agent, repoPath, projectName }: Props) {
   const { shortstats, gitState, prState, checks, prs } = useCapsuleData(agent.id);
   const { lanes } = useWorkspaceLanes(agent);
 
-  const status = agentDotStatus(agent.status, pending);
+  const status = agentDotStatus(agent, pending);
 
   const openPanel = useCallback(() => {
     setRightPanelTab(agent.id, "git");

@@ -38,7 +38,7 @@ export function projectSignal(
   { pending, unseen }: SignalSources,
 ): ProjectSignal | null {
   const signals: (ProjectSignal | null)[] = group.agents.map((a) => {
-    const dot = agentDotStatus(a.status, pending[a.id]);
+    const dot = agentDotStatus(a, pending[a.id]);
     if (dot === "waiting" || dot === "running") return dot;
     return a.status === "idle" && unseen[a.id] ? "unseen" : null;
   });

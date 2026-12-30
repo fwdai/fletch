@@ -1,6 +1,8 @@
+import type { AgentRecord } from "@desktop/api";
 import type { PublishApproval } from "@desktop/api/types/sandbox";
 import { Icon } from "@desktop/components/Icon";
 import { getPresenter } from "@desktop/components/Workspace/messages/presenters";
+import { signInAsk } from "@desktop/helpers/signIn";
 import type { ChatItem } from "../../adapters";
 import { providerLabel } from "../../lib/agents";
 import { ignore } from "../../lib/ignore";
@@ -84,6 +86,45 @@ export function PublishApprovalCard({ request }: { request: PublishApproval }) {
           ? "An unanswered publish is refused on the host."
           : "Answer it on your Mac — this device may not answer publish approvals."}
       </div>
+    </div>
+  );
+}
+
+/** The agent waits for its user to sign in (`signInAsk`), which is no
+ *  failure. A sign-in a host runs is made on the computer that runs the
+ *  agent, and the agent carries on when it lands: nothing to do from here. A
+ *  credential set up by hand is seen by no host, so its card carries the
+ *  host's instructions and the retry that says it is done. */
+export function SignInCard({
+  agent,
+}: {
+  agent: Pick<AgentRecord, "id" | "provider" | "account" | "last_error">;
+}) {
+  const resume = useHostStore((s) => s.resume);
+  const ask = signInAsk(agent);
+  return (
+    <div className="appr rise">
+      <div className="h">
+        <Icon name="hand" size={16} />
+        {ask.title}
+      </div>
+      <div className="why">
+        {ask.automatic
+          ? "Sign in on the computer running this agent and it carries on."
+          : ask.detail}
+      </div>
+      {!ask.automatic && (
+        <div className="acts">
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => void resume(agent.id).catch(ignore)}
+          >
+            <Icon name="refresh" size={15} />
+            Try again
+          </button>
+        </div>
+      )}
     </div>
   );
 }

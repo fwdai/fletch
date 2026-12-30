@@ -9,7 +9,7 @@
 import { getAdapter, type RawEvent } from "@/adapters";
 import { isTaskEvent } from "@/adapters/shared/backgroundTasks";
 import { hasUsage, usageFromRecords } from "@/adapters/usage";
-import { type Api, type Events, SIGN_IN_ERROR } from "@/api";
+import type { Api, Events } from "@/api";
 import type { Engine } from "@/api/engine";
 import type { UnlistenFn } from "@/api/transport";
 import { isCommitAction } from "@/components/RightPanel/primaryActions";
@@ -35,6 +35,7 @@ import {
   reduceRecords,
   settleLiveUsage,
 } from "@/helpers";
+import { failurePatch, needsSignIn } from "@/helpers/signIn";
 import { pushShellOutput } from "@/pty/buffers";
 import { decodeBase64 } from "@/pty/decode";
 import { getOrCreateAccount, toProfile } from "@/storage/accounts";
@@ -57,7 +58,7 @@ import { playSound, type SoundKind } from "@/util/sound";
 import { reduceInstallEvent } from "./agentInstall";
 import { type EnvironmentId, environmentEntry, LOCAL_ENVIRONMENT_ID } from "./environments";
 import { applyHostSettingChange, hydrateHostSettings } from "./hostSettings";
-import { erroredAgents, interruptedAgents } from "./interrupted";
+import { interruptedAgents, shouldTell, toldAgents } from "./interrupted";
 import {
   applyPrChecksChanged,
   applyPrSetEntryChanged,
@@ -100,12 +101,18 @@ const signalAway = (
 };
 
 // Errors always signal, like needed input — but once per failure (see
-// `erroredAgents`), however many ways the failure reports itself.
+// `shouldTell`), however many ways the failure reports itself.
 const signalError = (hostId: EnvironmentId, get: AppGet, agentId: string, title: string) => {
-  const errored = erroredAgents(hostId);
-  if (errored.has(agentId)) return;
-  errored.add(agentId);
-  signalAway(hostId, get, agentId, title, "error");
+  if (shouldTell(toldAgents(hostId), agentId, "failure")) {
+    signalAway(hostId, get, agentId, title, "error");
+  }
+};
+
+// An agent that needs a sign-in asks for its user, as a question does.
+const signalSignIn = (hostId: EnvironmentId, get: AppGet, agentId: string) => {
+  if (shouldTell(toldAgents(hostId), agentId, "sign-in")) {
+    signalAway(hostId, get, agentId, "Sign in to continue", "alert");
+  }
 };
 
 // Patch a single agent's record wherever the store holds it and commit it —
@@ -539,18 +546,18 @@ export const registerEventListeners = async (engine: Engine, set: AppSet, get: A
       }
       // A spawn retry can fail again without ever reaching `running`, so a new
       // attempt re-arms the error signal too.
-      if (e.status === "running" || e.status === "spawning")
-        erroredAgents(hostId).delete(e.agent_id);
-      // A crash or failed spawn. A user stop is `stopped`, never `error`.
-      if (e.status === "error") signalError(hostId, get, e.agent_id, "Agent error");
+      if (e.status === "running" || e.status === "spawning") toldAgents(hostId).delete(e.agent_id);
+      // A crash or failed spawn. A user stop is `stopped`, never `error`, and
+      // an agent that needs a sign-in has not failed.
+      if (needsSignIn(e)) {
+        signalSignIn(hostId, get, e.agent_id);
+      } else if (e.status === "error") {
+        signalError(hostId, get, e.agent_id, "Agent error");
+      }
       // This Mac just found an account without a usable login: every surface
       // that lists its accounts (the composer's warning, the pickers) says so
       // now. A paired host's failure says nothing about this Mac's logins.
-      if (
-        hostId === LOCAL_ENVIRONMENT_ID &&
-        e.status === "error" &&
-        e.error_kind === SIGN_IN_ERROR
-      ) {
+      if (hostId === LOCAL_ENVIRONMENT_ID && needsSignIn(e)) {
         void get().refreshProviderAuth();
       }
       // The process is gone, and its sub-agents with it: whatever tasks we held
@@ -567,13 +574,10 @@ export const registerEventListeners = async (engine: Engine, set: AppSet, get: A
         const prevStatus = agentRecord(state, e.agent_id)?.status;
         // The record itself, in whichever registry holds it — a Roadmap chat is
         // not in the workspace snapshot but follows status the same way.
-        const record = patchAgentRecord(state, e.agent_id, (a) => ({
+        const record = patchAgentRecord(state, e.agent_id, {
           status: e.status,
-          last_error: e.last_error ?? a.last_error,
-          // A status re-announced without its error (a turn settled at rest)
-          // keeps the kind it had; any other status has no failure to name.
-          error_kind: e.status === "error" ? (e.error_kind ?? a.error_kind) : null,
-        }));
+          ...failurePatch(e),
+        });
         // The turn the host has open as of this status (helpers/turn): what
         // every surface reads "working" and its clock from.
         const turnStartedAt = followTurn(state.turnStartedAt, e.agent_id, e.status, e.turn_since);

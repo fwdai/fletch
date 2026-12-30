@@ -35,7 +35,7 @@ use crate::host::EngineCtx;
 use crate::message_queue::PendingMsg;
 use crate::workspace::{AgentRecord, AgentStatus};
 
-use super::account_switch::{ensure_signed_in, managed};
+use super::account_switch::managed;
 use super::events::emit_workspace_changed;
 use super::Supervisor;
 
@@ -378,7 +378,7 @@ impl Supervisor {
         if accounts::supports_accounts(provider) {
             let (provider, account) = (provider.to_string(), record.account.clone());
             tokio::task::spawn_blocking(move || {
-                ensure_signed_in(&provider, managed(account.as_deref()))
+                accounts::ensure_signed_in(&provider, managed(account.as_deref()))
             })
             .await
             .map_err(|e| Error::Other(format!("account probe failed: {e}")))??;
@@ -601,15 +601,28 @@ impl Supervisor {
         .then_some(expiry)
     }
 
-    /// Record the turn just delivered, for a login retry to resend.
-    pub(super) fn remember_turn(&self, agent_id: &str, msg: &PendingMsg) {
+    /// Record the turn being handed to `agent_id`, for a login retry to
+    /// resend, and return the one recorded before it. Called ahead of the
+    /// hand-off (`deliver_as_turn`), so no answer to the attempt can be read
+    /// against an earlier one.
+    pub(super) fn remember_turn(&self, agent_id: &str, msg: &PendingMsg) -> Option<PendingMsg> {
         self.logins
             .lock()
             .last_turn
-            .insert(agent_id.to_string(), msg.clone());
+            .insert(agent_id.to_string(), msg.clone())
     }
 
-    /// The turn last delivered to `agent_id` (`remember_turn`).
+    /// Take back a `remember_turn` whose hand-off failed: `previous` is what
+    /// it returned, the turn the agent was last actually given.
+    pub(super) fn restore_turn(&self, agent_id: &str, previous: Option<PendingMsg>) {
+        let mut logins = self.logins.lock();
+        match previous {
+            Some(turn) => logins.last_turn.insert(agent_id.to_string(), turn),
+            None => logins.last_turn.remove(agent_id),
+        };
+    }
+
+    /// The turn last handed to `agent_id` (`remember_turn`).
     pub(super) fn delivered_turn(&self, agent_id: &str) -> Option<PendingMsg> {
         self.logins.lock().last_turn.get(agent_id).cloned()
     }
@@ -810,7 +823,7 @@ impl Supervisor {
             );
             return LoginVerdict::Fine;
         }
-        if let Err(e) = ensure_signed_in(provider, active.as_deref()) {
+        if let Err(e) = accounts::ensure_signed_in(provider, active.as_deref()) {
             self.logins.lock().retrying.remove(agent_id);
             tracing::warn!(agent_id, error = %e, "the active account can't take the turn; the usage limit stands");
             return LoginVerdict::Fine;
@@ -843,6 +856,37 @@ impl Supervisor {
         self.respawn_pending.lock().insert(agent_id.to_string());
         emit_workspace_changed(ctx.sink.as_ref());
         LoginVerdict::Retrying
+    }
+
+    /// The agent's login went while its process was up between turns, and
+    /// the hand-off of turn `turn_id` was refused for it (`owed`). The
+    /// process is retired and the agent waits for the sign-in exactly as one
+    /// whose launch was refused does: no process, the sign-in owed, its
+    /// message held. There is one such state, so one way back from it, a
+    /// launch: the sign-in's (`Supervisor::sign_in_ended`), Try again's, or
+    /// the next message's.
+    ///
+    /// The turn the hand-off had opened ends here, in that state and with
+    /// nothing recorded for it: its start stamp is withdrawn first, so the
+    /// status change closes no turn row and the delivery after the sign-in
+    /// stamps its own.
+    pub(super) fn rest_for_sign_in(
+        &self,
+        ctx: &Arc<EngineCtx>,
+        agent_id: &str,
+        turn_id: &str,
+        owed: &Error,
+    ) {
+        if let Err(e) = self.workspace.unmark_user_turn_started(turn_id) {
+            tracing::warn!(error = %e, agent_id, "withdraw user turn start failed");
+        }
+        self.bump_generation(agent_id);
+        let agent = self.agents.lock().remove(agent_id);
+        self.activities.lock().remove(agent_id);
+        if let Some(agent) = agent {
+            let _ = agent.shutdown();
+        }
+        self.set_status(ctx, agent_id, AgentStatus::Error, Some(owed.to_string()));
     }
 
     /// Surface a login that failed its retry, once the turn has closed: a
