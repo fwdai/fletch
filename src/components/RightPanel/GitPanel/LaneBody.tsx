@@ -13,6 +13,7 @@ export function LaneBody({
   rows,
   bodies,
   repoDir,
+  active,
 }: {
   agentId: string;
   rows: LadderRow[];
@@ -20,6 +21,9 @@ export function LaneBody({
   /** The repo's folder, prefixed to a path for the diff fetch in multi-repo
    *  agents; undefined for single-repo agents. */
   repoDir: string | undefined;
+  /** On screen. Folded under the code the body stays mounted, and an open
+   *  diff must not answer keys meant for the code view. */
+  active: boolean;
 }) {
   // The changed file whose diff is open in place of the ladder; null shows the
   // ladder. Falls back when the file leaves the list (e.g. after a commit).
@@ -41,6 +45,7 @@ export function LaneBody({
         repoDir={repoDir}
         onSelect={setViewing}
         onBack={() => setViewing(null)}
+        active={active}
       />
     );
   }

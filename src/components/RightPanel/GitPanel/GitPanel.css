@@ -588,11 +588,17 @@ button.rg-head {
   flex-shrink: 0;
   color: var(--fg-3);
 }
-.git-dock .gd-back {
+.git-dock .gd-back,
+.git-dock .gd-repo {
   margin-left: auto;
+  flex-shrink: 0;
   color: var(--fg-3);
 }
-.git-dock .gd-back + .gd-chev {
+.git-dock .gd-repo {
+  font-family: var(--font-mono);
+}
+.git-dock .gd-back + .gd-chev,
+.git-dock .gd-repo + .gd-chev {
   margin-left: 0;
 }
 

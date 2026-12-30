@@ -7,12 +7,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRecord, GitState } from "@/api";
 import { useAppStore } from "@/store";
+import { checkoutKey } from "@/store/git";
 import { fireEvent, render, screen } from "@/test/render";
 import { RightPanel } from "./index";
 
 // The code views fetch diffs and files, which have nothing to say here.
 vi.mock("./Code/Changes", () => ({ Changes: () => <div>the changes</div> }));
 vi.mock("@/components/RightPanel/FilePanel", () => ({ FilePanel: () => <div>the files</div> }));
+// Nor has the content of a diff: only which file one is open on.
+vi.mock("./Code/DiffView", () => ({
+  extOf: () => "ts",
+  useFileDiff: () => ({ hunks: [{}], error: null, loaded: true }),
+  DiffPane: () => null,
+}));
+vi.mock("./Code/Changes/useFreshLines", () => ({ useFreshLines: () => new Set() }));
 
 const agent: AgentRecord = {
   id: "a1",
@@ -84,5 +92,57 @@ describe("RightPanel · git inside the Code tab", () => {
     render(<RightPanel agent={agent} />);
     fireEvent.click(tabs()[0]);
     expect(useAppStore.getState().rightPanelTabs.a1).toBe("git");
+  });
+
+  it("names the repo the folded actions apply to in a multi-repo workspace", () => {
+    const two: AgentRecord = {
+      ...agent,
+      repos: [
+        { repo_path: "/repos/acme", subdir: "acme" },
+        { repo_path: "/repos/api", subdir: "api" },
+      ],
+    };
+    useAppStore.setState({
+      gitStates: { a1: git, [checkoutKey("a1", "api")]: { ...git, branch: "feat/api" } },
+    });
+    render(<RightPanel agent={two} />);
+    const dock = () => screen.getByRole("button", { name: "Show git details" });
+    expect(dock().querySelector(".gd-repo")?.textContent).toBe("acme");
+
+    fireEvent.click(dock());
+    fireEvent.click(screen.getByRole("radio", { name: /feat\/api/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide git details" }));
+    expect(dock().querySelector(".gd-repo")?.textContent).toBe("api");
+  });
+
+  it("says no repo on the folded line of a single-repo workspace", () => {
+    render(<RightPanel agent={agent} />);
+    expect(document.querySelector(".git-dock .gd-repo")).toBeNull();
+  });
+
+  it("keeps [ and ] from a diff left open in folded git", () => {
+    useAppStore.setState({
+      gitStates: {
+        a1: {
+          ...git,
+          files: [...git.files, { ...git.files[0], path: "b.ts" }],
+        },
+      },
+    });
+    render(<RightPanel agent={agent} />);
+    const openOn = () => document.querySelector(".git-body .fp-crumb-file")?.textContent;
+    const press = (key: string) => fireEvent.keyDown(window, { key });
+
+    fireEvent.click(screen.getByRole("button", { name: "Show git details" }));
+    fireEvent.click(screen.getByTitle("a.ts"));
+    expect(openOn()).toBe("a.ts");
+    press("]");
+    expect(openOn()).toBe("b.ts");
+    press("[");
+    expect(openOn()).toBe("a.ts");
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide git details" }));
+    press("]");
+    expect(openOn()).toBe("a.ts");
   });
 });

@@ -3,8 +3,18 @@ import { Mark } from "./Ladder";
 import type { LadderRow } from "./ladderModel";
 
 /** The git ladder folded to one line under the code: the row that matters now
- *  (`dockRow`), and the way into the lanes, the ladder and everything on it. */
-export function DockBar({ row, onOpen }: { row: LadderRow | null; onOpen: () => void }) {
+ *  (`dockRow`), and the way into the lanes, the ladder and everything on it.
+ *  In a multi-repo workspace it names the repo the line and the action button
+ *  beneath it are about, since the lanes that say so are folded away. */
+export function DockBar({
+  row,
+  repo,
+  onOpen,
+}: {
+  row: LadderRow | null;
+  repo?: string;
+  onOpen: () => void;
+}) {
   return (
     <button
       type="button"
@@ -31,6 +41,11 @@ export function DockBar({ row, onOpen }: { row: LadderRow | null; onOpen: () => 
           <Icon name="branch" size={12} />
           <span className="rg-title text-sm">Git</span>
         </>
+      )}
+      {repo && (
+        <span className="gd-repo text-xs" title={`Git actions here apply to ${repo}`}>
+          {repo}
+        </span>
       )}
       <Icon name="chevU" size={10} className="gd-chev" />
     </button>

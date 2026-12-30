@@ -350,7 +350,11 @@ export function GitRepoSection({
       {open ? (
         <WorktreesNote worktrees={gitState?.worktrees} />
       ) : (
-        <DockBar row={blocked ? PAUSED_ROW : dockRow(rows)} onOpen={onOpen} />
+        <DockBar
+          row={blocked ? PAUSED_ROW : dockRow(rows)}
+          repo={viewed?.scope?.label}
+          onOpen={onOpen}
+        />
       )}
 
       {/* ── scrollable body: the lane's way to landing. Hidden rather than
@@ -369,6 +373,7 @@ export function GitRepoSection({
                 key={viewed.id}
                 agentId={agent.id}
                 repoDir={repoDir}
+                active={open}
                 rows={rows}
                 bodies={{
                   files: onTree ? (gitState?.files ?? []) : [],
