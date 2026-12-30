@@ -2,11 +2,7 @@ import type { Invoke } from "../invoke";
 import type { DetectedConfig, EnvFileKeys, ProjectRunConfig, RunStateSnapshot } from "../types/run";
 
 export const runApi = (invoke: Invoke) => ({
-  /** `turnEnded` marks a start the app makes by itself because the agent
-   *  finished a turn: the host then does nothing for a project with no run
-   *  command, where a start asked for would still run its setup. */
-  runStart: (agentId: string, turnEnded?: boolean) =>
-    invoke<void>("run_start", { agentId, turnEnded }),
+  runStart: (agentId: string) => invoke<void>("run_start", { agentId }),
   runStop: (agentId: string) => invoke<void>("run_stop", { agentId }),
   runState: (agentId: string) => invoke<RunStateSnapshot>("run_state", { agentId }),
   detectRunConfig: (agentId: string) => invoke<DetectedConfig[]>("detect_run_config", { agentId }),

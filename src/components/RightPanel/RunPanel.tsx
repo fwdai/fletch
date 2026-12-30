@@ -12,7 +12,6 @@ import {
   withFallbackRows,
 } from "@/components/RunConfig";
 import { useAppStore } from "@/store";
-import { noteRunByUser } from "@/store/previewAutoStart";
 import { CLOUD_MACHINE, LINUX_VM } from "@/util/sandboxNames";
 import { useXterm } from "@/util/useXterm";
 import { inCloud } from "@/util/workspaceKind";
@@ -32,7 +31,7 @@ import { RunSettingsSheet } from "./RunSettingsSheet";
 // scrollback, and scrolling.
 
 export function RunPanel({ agent }: { agent: AgentRecord }) {
-  const { api, events, hostId } = useEngine();
+  const { api, events } = useEngine();
   // The run is owned by the store (fed by an app-wide `run:state` subscription)
   // so the Preview tab's running dot survives this panel unmounting on a tab switch.
   const status = useAppStore((s) => s.runs[agent.id]);
@@ -250,9 +249,6 @@ export function RunPanel({ agent }: { agent: AgentRecord }) {
   const linkLive = phase === "running" && runPort != null;
 
   const onPlay = () => {
-    // The app starts by itself when a turn ends; one stopped by hand is left
-    // stopped until it is started by hand again.
-    noteRunByUser(hostId, agent.id, isActive);
     if (isActive) {
       void api.runStop(agent.id);
     } else {

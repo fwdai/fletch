@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // The Preview panel around its terminal: saying when a project has nothing to
-// start, and telling the auto-start that the user stopped the app themselves.
+// start, and where to set that.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -21,11 +21,7 @@ vi.mock("@/api", async (importOriginal) => {
 vi.mock("@/util/useXterm", () => ({ useXterm: () => ({ current: null }) }));
 
 import type { AgentRecord, DetectedConfig } from "@/api";
-import { DEFAULT_FEATURES } from "@/storage/preferences";
 import { useAppStore } from "@/store";
-import { LOCAL_ENVIRONMENT_ID, setEnvironmentsSource } from "@/store/environments";
-import { shouldStartPreview } from "@/store/previewAutoStart";
-import type { AppState } from "@/store/types";
 import { act, fireEvent, render, screen } from "@/test/render";
 import { RunPanel } from "./RunPanel";
 
@@ -110,63 +106,5 @@ describe("RunPanel · nothing to preview", () => {
     });
     await open();
     expect(screen.queryByText(HINT)).toBeNull();
-  });
-});
-
-describe("RunPanel · an app stopped by hand stays stopped", () => {
-  /** A state in which a finished turn would start a1's app. */
-  const wouldStart = () =>
-    shouldStartPreview(
-      {
-        ...useAppStore.getState(),
-        features: DEFAULT_FEATURES,
-        activeEnvironmentId: LOCAL_ENVIRONMENT_ID,
-        selectedAgentId: "a1",
-        workspace: { agents: [agent] },
-        runs: {},
-      } as unknown as AppState,
-      LOCAL_ENVIRONMENT_ID,
-      "a1",
-    );
-
-  beforeEach(() => {
-    setEnvironmentsSource(() => ({
-      activeEnvironmentId: LOCAL_ENVIRONMENT_ID,
-      environments: {
-        [LOCAL_ENVIRONMENT_ID]: {
-          id: LOCAL_ENVIRONMENT_ID,
-          name: "This Mac",
-          kind: "local",
-          connection: "connected",
-        },
-      },
-    }));
-    api.detectRunConfig.mockResolvedValue([node]);
-  });
-
-  it("is not started again by the next turn, until it is started by hand", async () => {
-    useAppStore.setState({
-      runs: {
-        a1: {
-          phase: "running",
-          last_error: null,
-          port: 5173,
-          guest_port: null,
-          ports: [],
-          revision: 1,
-        },
-      },
-    });
-    const { unmount } = await open();
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-    expect(api.runStop).toHaveBeenCalledWith("a1");
-    expect(wouldStart()).toBe(false);
-    unmount();
-
-    useAppStore.setState({ runs: {} });
-    await open();
-    fireEvent.click(screen.getByRole("button", { name: "Start" }));
-    expect(api.runStart).toHaveBeenCalledWith("a1");
-    expect(wouldStart()).toBe(true);
   });
 });

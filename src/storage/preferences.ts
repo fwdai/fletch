@@ -38,8 +38,7 @@ export interface FeatureFlags {
   /** The Code panel: the agent's changes and the file explorer/editor, with
    *  the git ladder and its actions docked beneath. */
   code: boolean;
-  /** The Preview panel: the project's app, started when the agent finishes a
-   *  turn, with its output. */
+  /** The Preview panel: the project's app and its output. */
   preview: boolean;
   terminal: boolean;
   /** Show the context badge (usage + compact) in the conversation header. */

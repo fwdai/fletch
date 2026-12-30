@@ -7,14 +7,12 @@ use tauri::State;
 use crate::error::{Error, Result};
 use crate::host::EngineCtx;
 use crate::run_session::RunStateSnapshot;
-use crate::supervisor::{RunTrigger, Supervisor};
+use crate::supervisor::Supervisor;
 
 use super::files::expand_tilde;
 
 /// Start the Run-panel process for an agent.
 /// Runs setup-then-run on first start, then run only on subsequent.
-/// `turn_ended` marks a start the app makes by itself because the agent
-/// finished a turn, which does nothing for a project with no run command.
 /// Async + `spawn_blocking` because a box workspace's start boots a stopped
 /// box.
 #[tauri::command]
@@ -22,15 +20,9 @@ pub async fn run_start(
     supervisor: State<'_, Arc<Supervisor>>,
     ctx: State<'_, Arc<EngineCtx>>,
     agent_id: String,
-    turn_ended: Option<bool>,
 ) -> Result<()> {
     let (sup, ctx) = (supervisor.inner().clone(), ctx.inner().clone());
-    let trigger = if turn_ended.unwrap_or(false) {
-        RunTrigger::TurnEnded
-    } else {
-        RunTrigger::Asked
-    };
-    tauri::async_runtime::spawn_blocking(move || sup.run_start_for(ctx, &agent_id, trigger))
+    tauri::async_runtime::spawn_blocking(move || sup.run_start(ctx, &agent_id))
         .await
         .map_err(|e| Error::Other(format!("run start: {e}")))?
 }

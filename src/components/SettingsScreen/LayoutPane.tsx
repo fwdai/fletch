@@ -5,7 +5,7 @@ const SIDE_PANELS: FeatureItem[] = [
   {
     key: "preview",
     title: "Preview",
-    sub: "The project's app and its output. It starts when the agent finishes a turn in the workspace you have open.",
+    sub: "The project's app and its output.",
   },
   {
     key: "code",
