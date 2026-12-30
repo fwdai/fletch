@@ -777,6 +777,8 @@ impl Supervisor {
     fn overlay_runtime(&self, record: &mut AgentRecord) {
         record.status = self.effective_status(&record.id, record);
         record.turn_since = self.turn_since(&record.id);
+        record.error_kind = turn_error::error_kind(&record.status, record.last_error.as_deref())
+            .map(str::to_string);
     }
 
     pub fn current_workspace(&self) -> Option<Workspace> {

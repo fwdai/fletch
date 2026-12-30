@@ -14,7 +14,19 @@
 
 use serde_json::{json, Value};
 
-use crate::workspace::{ClosedTurn, TurnOutcome};
+use crate::workspace::{AgentStatus, ClosedTurn, TurnOutcome};
+
+/// The kind of a failure only a sign-in by the user ends.
+pub const AUTH: &str = "auth";
+
+/// The kind of the failure an agent rests in, as its clients are told it:
+/// `None` unless the agent is in `Error` and says why.
+pub(super) fn error_kind(status: &AgentStatus, last_error: Option<&str>) -> Option<&'static str> {
+    if *status != AgentStatus::Error {
+        return None;
+    }
+    last_error.map(classify)
+}
 
 /// The categorical kind of a turn's error. Every value is a fixed label; the
 /// message itself is never part of the answer.
@@ -54,6 +66,7 @@ pub fn classify(message: &str) -> &'static str {
         "forbidden",
         "not logged in",
         "not signed in",
+        "isn't signed in",
         "sign in",
         "login expired",
         "login refresh",
@@ -66,7 +79,7 @@ pub fn classify(message: &str) -> &'static str {
     ]) || has_code(&m, "401")
         || has_code(&m, "403")
     {
-        return "auth";
+        return AUTH;
     }
     if any(&[
         "model not found",
@@ -212,6 +225,31 @@ mod tests {
         for (message, kind) in cases {
             assert_eq!(classify(message), *kind, "{message:?}");
         }
+    }
+
+    /// A launch refused for want of a login is read as `auth` from the very
+    /// text the login engine writes, so the two cannot drift apart: that kind
+    /// is what offers the user a sign-in instead of a restart.
+    #[test]
+    fn a_launch_refused_for_its_login_is_an_auth_failure() {
+        use crate::agent::host_login::claude::LoginError;
+        for refusal in [LoginError::SignedOut, LoginError::Revoked] {
+            let message = refusal.to_string();
+            assert_eq!(classify(&message), AUTH, "{message:?}");
+            assert_eq!(error_kind(&AgentStatus::Error, Some(&message)), Some(AUTH));
+        }
+    }
+
+    /// Only an agent resting in `Error` has a failure to name: an error left
+    /// on the record of one that has moved on says nothing about it now.
+    #[test]
+    fn only_an_agent_in_error_has_an_error_kind() {
+        assert_eq!(error_kind(&AgentStatus::Idle, Some("login expired")), None);
+        assert_eq!(error_kind(&AgentStatus::Error, None), None);
+        assert_eq!(
+            error_kind(&AgentStatus::Error, Some("exit status: 139")),
+            Some("crash")
+        );
     }
 
     #[test]

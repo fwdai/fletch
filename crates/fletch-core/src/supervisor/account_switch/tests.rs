@@ -910,36 +910,155 @@ fn a_spawn_picks_a_signed_in_account() {
     in_root(|root| async move {
         signed_in(&root, "home");
         assert_eq!(
-            chosen_account("claude", " home ").await.unwrap().as_deref(),
+            chosen_account("claude", " home ").unwrap().as_deref(),
             Some("home")
         );
     });
 }
 
 #[test]
-fn a_spawn_picking_a_missing_or_signed_out_account_is_refused() {
-    in_root(|root| async move {
-        signed_out(&root, "home");
-        let missing = chosen_account("claude", "work")
-            .await
-            .unwrap_err()
-            .to_string();
+fn a_spawn_picking_a_missing_account_is_refused() {
+    in_root(|_| async move {
+        let missing = chosen_account("claude", "work").unwrap_err().to_string();
         assert!(
             missing.contains("No claude account named `work`"),
             "{missing}"
         );
-        let out = chosen_account("claude", "home")
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(out.contains("`home` account isn't signed in"), "{out}");
-        let none = chosen_account("cursor", "home")
-            .await
-            .unwrap_err()
-            .to_string();
+        let none = chosen_account("cursor", "home").unwrap_err().to_string();
         assert!(none.contains("no accounts"), "{none}");
+    });
+}
+
+/// A signed-out pick is stamped like the active account would be: the
+/// workspace is made and its launch asks for the sign-in.
+#[test]
+fn a_spawn_picking_a_signed_out_account_is_stamped_with_it() {
+    in_root(|root| async move {
+        signed_out(&root, "home");
+        assert_eq!(
+            chosen_account("claude", "home").unwrap().as_deref(),
+            Some("home")
+        );
     });
 }
 
 #[cfg(target_os = "macos")]
 mod launched;
+
+const REVOKED: &str =
+    "This Claude login has expired or was revoked. Sign in again under Settings → Providers.";
+
+/// A sign-in ends the failure of every workspace that rested on that
+/// account's login, and of no other: not one that crashed, not one on another
+/// account.
+#[test]
+fn a_sign_in_rests_the_workspaces_that_waited_on_it() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        signed_in(&root, "work");
+        signed_in(&root, "home");
+        let (sup, ctx, _db) = shared_db_agent(td.path()).await;
+        add_agent(&sup, td.path(), "denali", "claude", Some("work")).await;
+        add_agent(&sup, td.path(), "rainier", "claude", Some("home")).await;
+        sup.set_status(&ctx, AGENT, AgentStatus::Error, Some(REVOKED.into()));
+        sup.set_status(
+            &ctx,
+            "denali",
+            AgentStatus::Error,
+            Some("Agent process exited: exit status: 139".into()),
+        );
+        sup.set_status(&ctx, "rainier", AgentStatus::Error, Some(REVOKED.into()));
+
+        let resumed = sup
+            .resume_after_sign_in(&ctx, "claude", Some("work"))
+            .await
+            .unwrap();
+
+        assert_eq!(resumed, 1);
+        assert_ne!(sup.status_of(AGENT), Some(AgentStatus::Error));
+        assert_eq!(sup.workspace.agent(AGENT).unwrap().last_error, None);
+        assert_eq!(
+            sup.status_of("denali"),
+            Some(AgentStatus::Error),
+            "a crash is not the login's to end"
+        );
+        assert_eq!(
+            sup.status_of("rainier"),
+            Some(AgentStatus::Error),
+            "another account's sign-in is still owed"
+        );
+        assert!(
+            sup.agents.lock().is_empty(),
+            "nothing held, nothing launched"
+        );
+    });
+}
+
+/// A sign-in flow closed before it finished leaves the account signed out, and
+/// the workspaces waiting on it where they were.
+#[test]
+fn a_sign_in_that_left_the_account_signed_out_resumes_nothing() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        signed_out(&root, "work");
+        let (sup, ctx, _db) = shared_db_agent(td.path()).await;
+        sup.set_status(&ctx, AGENT, AgentStatus::Error, Some(REVOKED.into()));
+
+        let resumed = sup
+            .resume_after_sign_in(&ctx, "claude", Some("work"))
+            .await
+            .unwrap();
+
+        assert_eq!(resumed, 0);
+        assert_eq!(sup.status_of(AGENT), Some(AgentStatus::Error));
+    });
+}
+
+/// A workspace holding a message its user sent is launched to deliver it
+/// rather than put to rest: the message stays held until that launch takes it.
+#[test]
+fn a_sign_in_launches_a_workspace_holding_a_message() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        signed_in(&root, "work");
+        let (ctx, sink, _db) = crate::host::ctx::test_ctx();
+        let sup = Arc::new(Supervisor::new(Arc::new(
+            crate::workspace::WorkspaceManager::new(ctx.db.clone()),
+        )));
+        // No session to resume, so the launch is refused at once instead of
+        // starting a real process.
+        let checkout = committed_repo(td.path(), "repo").await;
+        let mut record = record_in_checkouts(&sup, AGENT, std::slice::from_ref(&checkout));
+        record.account = Some("work".into());
+        record.session_id = None;
+        sup.workspace.add_agent(&mut record).unwrap();
+        sup.set_status(&ctx, AGENT, AgentStatus::Error, Some(REVOKED.into()));
+        sup.message_queue.lock().enqueue(
+            AGENT,
+            crate::message_queue::PendingMsg {
+                turn_id: "t-held".into(),
+                text: "held for the sign-in".into(),
+                attachments: Vec::new(),
+            },
+        );
+        let before = event_names(&sink).len();
+
+        let resumed = sup
+            .resume_after_sign_in(&ctx, "claude", Some("work"))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        assert_eq!(resumed, 1);
+        assert!(
+            !sup.message_queue.lock().is_empty(AGENT),
+            "the message is kept for the launch that takes it"
+        );
+        assert_eq!(
+            sup.workspace.agent(AGENT).unwrap().last_error.as_deref(),
+            Some(REVOKED),
+            "launched, not put to rest: the failure stands until a launch succeeds"
+        );
+        assert_eq!(event_names(&sink).len(), before, "no rest was announced");
+    });
+}

@@ -309,7 +309,7 @@ impl Supervisor {
     /// serializes on `agent_lifecycle` and no-ops once the agent is live, and
     /// `flush_queued` drains under the queue lock, so a second call finds nothing
     /// left to send rather than double-delivering.
-    fn revive_and_flush(self: Arc<Self>, ctx: &Arc<EngineCtx>, agent_id: &str) {
+    pub(super) fn revive_and_flush(self: Arc<Self>, ctx: &Arc<EngineCtx>, agent_id: &str) {
         let ctx = ctx.clone();
         let agent_id = agent_id.to_string();
         crate::host::spawn(async move {

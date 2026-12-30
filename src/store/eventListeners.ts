@@ -9,7 +9,7 @@
 import { getAdapter, type RawEvent } from "@/adapters";
 import { isTaskEvent } from "@/adapters/shared/backgroundTasks";
 import { hasUsage, usageFromRecords } from "@/adapters/usage";
-import type { Api, Events } from "@/api";
+import { type Api, type Events, SIGN_IN_ERROR } from "@/api";
 import type { Engine } from "@/api/engine";
 import type { UnlistenFn } from "@/api/transport";
 import { isCommitAction } from "@/components/RightPanel/primaryActions";
@@ -543,6 +543,9 @@ export const registerEventListeners = async (engine: Engine, set: AppSet, get: A
         erroredAgents(hostId).delete(e.agent_id);
       // A crash or failed spawn. A user stop is `stopped`, never `error`.
       if (e.status === "error") signalError(hostId, get, e.agent_id, "Agent error");
+      // The host just found an account without a usable login: every surface
+      // that lists accounts (the composer's warning, the pickers) says so now.
+      if (e.status === "error" && e.error_kind === SIGN_IN_ERROR) void get().refreshProviderAuth();
       // The process is gone, and its sub-agents with it: whatever tasks we held
       // as running can no longer report, so drop them rather than strand them.
       // `idle` is NOT a clear — background tasks outlive the main turn.
@@ -560,6 +563,9 @@ export const registerEventListeners = async (engine: Engine, set: AppSet, get: A
         const record = patchAgentRecord(state, e.agent_id, (a) => ({
           status: e.status,
           last_error: e.last_error ?? a.last_error,
+          // A status re-announced without its error (a turn settled at rest)
+          // keeps the kind it had; any other status has no failure to name.
+          error_kind: e.status === "error" ? (e.error_kind ?? a.error_kind) : null,
         }));
         // The turn the host has open as of this status (helpers/turn): what
         // every surface reads "working" and its clock from.

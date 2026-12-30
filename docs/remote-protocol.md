@@ -1578,6 +1578,14 @@ on every device; a client skips the one whose `turn_id` matches its own
 optimistic bubble.
 On the `error` status transition, `agent:status` must carry the real
 `last_error`, since both clients keep the previous error when it is null.
+With it comes `error_kind`, what that failure is: `auth` when the agent's
+provider account has no usable login, which only a sign-in by the user ends,
+and otherwise a failure of the process (`crash`, `timeout`, `spawn_failed`,
+…). A client offers the sign-in for `auth` and a restart for the rest; the host
+itself starts the agents resting on `auth` once their account is signed in on
+it, and hands each the message it held. `null` with any status but `error`,
+and on every agent record beside `last_error`; a host from before the field
+sends none, which a client reads as a failure of the process.
 `agent:status` also carries `turn_since`: when the turn the agent owes its user
 began (epoch millis, the host's clock), or `null` while it owes none. A turn is
 open from the moment its message is accepted for an agent at rest until the

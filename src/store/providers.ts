@@ -217,6 +217,13 @@ export const createProvidersSlice: SliceCreator<ProvidersSlice> = (set, get, { a
             [provider]: { ...s.providerLimits[provider], [account]: row },
           },
         }));
+        // The vendor refused this account's login while the list still shows
+        // it signed in: re-list, so the composer warns before the next
+        // workspace is started on it.
+        const listed = get().providerAccounts[provider]?.find((a) => a.id === account);
+        if (row.refresh?.status === "signed_out" && listed && listed.status !== "signed_out") {
+          await get().refreshProviderAccounts();
+        }
       } finally {
         limitsRefreshes.delete(key);
         set((s) => {

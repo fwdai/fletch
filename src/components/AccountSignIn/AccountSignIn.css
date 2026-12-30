@@ -1,0 +1,48 @@
+/* A provider account without a usable login, wherever it stops the user: the
+   words, the Sign in beside them, and the sign-in terminal opened underneath
+   (the `.prov-login` strip Settings › Providers uses). Warn-tinted like
+   `.drift-banner`: the user's to fix, not a crash. */
+.signin-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 8px 12px;
+  background: color-mix(in srgb, var(--warn), var(--bg-0) 86%);
+  border: 1px solid color-mix(in srgb, var(--warn), var(--bg-0) 70%);
+  border-radius: var(--r-md);
+  font-size: var(--fs-base);
+  text-align: left;
+}
+.signin-notice-row {
+  gap: 12px;
+}
+.signin-notice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.signin-notice-title {
+  color: var(--warn);
+  font-weight: 600;
+}
+.signin-notice-detail {
+  color: var(--fg-2);
+  font-size: var(--fs-sm);
+}
+.signin-notice .btn-t {
+  flex-shrink: 0;
+}
+.signin-notice .prov-login {
+  margin-top: 0;
+}
+
+/* Under the workspace header, where `.crash-banner` sits. */
+.signin-notice.in-workspace {
+  margin: 8px 12px 0;
+}
+/* Above the new-workspace composer. */
+.signin-notice.in-draft {
+  margin-bottom: 12px;
+}

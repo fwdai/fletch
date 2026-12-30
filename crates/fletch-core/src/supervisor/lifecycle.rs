@@ -449,12 +449,11 @@ impl Supervisor {
         ctx: Arc<EngineCtx>,
         mut req: SpawnRequest,
     ) -> Result<AgentRecord> {
-        // The probe can read the Keychain, so it runs before the lifecycle
-        // lock every agent shares.
         let chosen_account = match req.account.as_deref() {
-            Some(requested) => {
-                Some(super::account_switch::chosen_account(&req.provider, requested).await?)
-            }
+            Some(requested) => Some(super::account_switch::chosen_account(
+                &req.provider,
+                requested,
+            )?),
             None => None,
         };
         // Adopting a pre-provisioned tree must be decided before anything else:
@@ -2402,10 +2401,11 @@ fn spawn_timed_out(sup: &Supervisor, ctx: &Arc<EngineCtx>, launch: &Launch, time
         "Spawn timed out after {}s — process did not become ready.",
         timeout.as_secs()
     );
-    if !sup.settle_launch(ctx, launch, AgentStatus::Error, Some(err)) {
+    if !sup.settle_launch(ctx, launch, AgentStatus::Error, Some(err.clone())) {
         return;
     }
     let agent_id = launch.agent_id();
+    tracing::warn!(agent_id, error = %err, "agent launch failed");
     let taken = sup.agents.lock().remove(agent_id);
     if let Some(agent) = taken {
         let _ = agent.shutdown();
@@ -2417,7 +2417,14 @@ fn spawn_timed_out(sup: &Supervisor, ctx: &Arc<EngineCtx>, launch: &Launch, time
 /// unless the launch was ended from outside first (`Launch`), whose failure
 /// is nobody's to see.
 pub(super) fn fail_spawn(sup: &Supervisor, ctx: &Arc<EngineCtx>, launch: &Launch, err: String) {
-    if !sup.settle_launch(ctx, launch, AgentStatus::Error, Some(err.clone())) {
+    if sup.settle_launch(ctx, launch, AgentStatus::Error, Some(err.clone())) {
+        tracing::warn!(
+            agent_id = launch.agent_id(),
+            kind = super::turn_error::classify(&err),
+            error = %err,
+            "agent launch failed"
+        );
+    } else {
         tracing::info!(
             agent_id = launch.agent_id(),
             error = %err,

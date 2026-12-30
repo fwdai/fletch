@@ -74,10 +74,13 @@ pub(super) fn ensure_signed_in(provider: &str, target: Option<&str>) -> Result<(
 
 /// The stamp for a new agent whose spawn names `requested` (an id, or
 /// `default`) rather than following Settings, or why it is refused: a
-/// provider without accounts, an id with no directory, a login the probe reads
-/// as signed out. Takes no account lock: the stamp is read at launch, which
-/// refuses an account removed since (`accounts::existing_account_dir`).
-pub(super) async fn chosen_account(provider: &str, requested: &str) -> Result<Option<String>> {
+/// provider without accounts, an id with no directory. An account that is
+/// signed out is not refused, as the active one is not: the workspace is
+/// made, its launch says a sign-in is owed, and it starts once that lands
+/// (`Supervisor::resume_after_sign_in`). Takes no account lock: the stamp is
+/// read at launch, which refuses an account removed since
+/// (`accounts::existing_account_dir`).
+pub(super) fn chosen_account(provider: &str, requested: &str) -> Result<Option<String>> {
     if !accounts::supports_accounts(provider) {
         return Err(Error::Other(format!(
             "`{provider}` has no accounts to pick from."
@@ -89,10 +92,6 @@ pub(super) async fn chosen_account(provider: &str, requested: &str) -> Result<Op
             return Err(Error::Other(format!("No {provider} account named `{id}`.")));
         }
     }
-    let (p, probed) = (provider.to_string(), target.clone());
-    tokio::task::spawn_blocking(move || ensure_signed_in(&p, probed.as_deref()))
-        .await
-        .map_err(|e| Error::Other(format!("account probe failed: {e}")))??;
     Ok(target)
 }
 
@@ -186,7 +185,7 @@ impl Supervisor {
         let rejection = self.take_rejection(agent_id);
         let live = self.agents.lock().contains_key(agent_id);
         if !live {
-            self.rest_after_restamp(ctx, agent_id, &record);
+            self.rest_past_error(ctx, agent_id, &record);
             return Ok((record.account, target, false));
         }
 
@@ -210,10 +209,11 @@ impl Supervisor {
         Err(refusal)
     }
 
-    /// A restamped session with no process: the failure it may be resting in
-    /// was the old account's, and the next launch is the new one's to judge.
+    /// Drop the failure a session with no process rests in, once what caused
+    /// it is gone: a restamp (the failure was the old account's) or a sign-in
+    /// (the failure was the login's). The next launch is the judge from here.
     /// No process, so no transition: the agent just rests as its record says.
-    fn rest_after_restamp(&self, ctx: &Arc<EngineCtx>, agent_id: &str, record: &AgentRecord) {
+    fn rest_past_error(&self, ctx: &Arc<EngineCtx>, agent_id: &str, record: &AgentRecord) {
         if self.effective_status(agent_id, record) != AgentStatus::Error {
             return;
         }
@@ -287,7 +287,7 @@ impl Supervisor {
                     let _ = sup.respawn_agent_preserving_session(&ctx, &agent_id).await;
                 });
             } else {
-                self.rest_after_restamp(ctx, &agent_id, &record);
+                self.rest_past_error(ctx, &agent_id, &record);
             }
         }
         if moved > 0 {
@@ -300,6 +300,75 @@ impl Supervisor {
             emit_workspace_changed(ctx.sink.as_ref());
         }
         Ok(moved)
+    }
+
+    /// `account` of `provider` (`None` or the default id for the default
+    /// account) has just been signed in: let every workspace resting on that
+    /// account's refused login carry on. One holding a message its user sent
+    /// is launched and handed it (`revive_and_flush`); one holding nothing
+    /// drops the failure and rests, for its next message to start.
+    ///
+    /// Left alone: a workspace resting in any other failure or on another
+    /// account, one with a live process, and a workflow run's step agent,
+    /// whose retries are its scheduler's. A sign-in that left the account
+    /// signed out (the flow was closed early) moves nothing. Returns how many
+    /// workspaces carried on.
+    pub async fn resume_after_sign_in(
+        self: &Arc<Self>,
+        ctx: &Arc<EngineCtx>,
+        provider: &str,
+        account: Option<&str>,
+    ) -> Result<usize> {
+        let target = managed(account);
+        // Only an account provider's login can be probed per account; for the
+        // rest the launch is the judge, and a failure returns the agent to
+        // where it was.
+        if accounts::supports_accounts(provider) {
+            let (p, probed) = (provider.to_string(), target.map(str::to_string));
+            let signed_in =
+                tokio::task::spawn_blocking(move || ensure_signed_in(&p, probed.as_deref()))
+                    .await
+                    .map_err(|e| Error::Other(format!("account probe failed: {e}")))?;
+            if signed_in.is_err() {
+                return Ok(0);
+            }
+        }
+        let mut resumed = 0;
+        for (agent_id, stamp) in self.workspace.agents_on_provider(provider)? {
+            if managed(stamp.as_deref()) != target {
+                continue;
+            }
+            let Ok(record) = self.workspace.agent(&agent_id) else {
+                continue;
+            };
+            if record.owner_run_id.is_some() || !self.rests_on_sign_in(&agent_id, &record) {
+                continue;
+            }
+            resumed += 1;
+            if self.message_queue.lock().is_empty(&agent_id) {
+                self.rest_past_error(ctx, &agent_id, &record);
+            } else {
+                self.clone().revive_and_flush(ctx, &agent_id);
+            }
+        }
+        if resumed > 0 {
+            tracing::info!(
+                provider,
+                account = label(target),
+                resumed,
+                "resumed the workspaces that waited on the account's sign-in"
+            );
+        }
+        Ok(resumed)
+    }
+
+    /// Whether `agent_id` has no process and rests in a failure only a
+    /// sign-in ends (`turn_error::AUTH`).
+    fn rests_on_sign_in(&self, agent_id: &str, record: &AgentRecord) -> bool {
+        let status = self.effective_status(agent_id, record);
+        super::turn_error::error_kind(&status, record.last_error.as_deref())
+            == Some(super::turn_error::AUTH)
+            && !self.agents.lock().contains_key(agent_id)
     }
 }
 

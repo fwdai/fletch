@@ -1,0 +1,59 @@
+// @vitest-environment happy-dom
+// Which notice an agent resting in `error` gets: a missing login offers the
+// sign-in, and only a failure of the process is called one.
+
+import { describe, expect, it } from "vitest";
+import type { AgentRecord } from "@/api";
+import { render } from "@/test/render";
+import { LaunchBanner } from ".";
+
+const agent = (over: Partial<AgentRecord> = {}): AgentRecord => ({
+  id: "a1",
+  project_id: "p1",
+  name: "mallorca",
+  provider: "claude",
+  repos: [{ repo_path: "/repos/acme", subdir: "" }],
+  task: "",
+  status: "error",
+  created_at: "2026-12-30T00:00:00Z",
+  ...over,
+});
+
+describe("LaunchBanner", () => {
+  it("offers the sign-in when the account's login is what stopped the agent", () => {
+    const { container } = render(
+      <LaunchBanner
+        agent={agent({
+          account: "work",
+          error_kind: "auth",
+          last_error: "This Claude login has expired or was revoked.",
+        })}
+      />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("Claude Code account work needs you to sign in");
+    expect(text).toContain("Sign in");
+    expect(text).toContain("Try again");
+    expect(text).not.toContain("stopped unexpectedly");
+  });
+
+  it("names the provider alone for its default login", () => {
+    const { container } = render(<LaunchBanner agent={agent({ error_kind: "auth" })} />);
+    expect(container.textContent).toContain("Claude Code needs you to sign in");
+  });
+
+  it("reports a failure of the process with its reason and a Resume", () => {
+    const { container } = render(
+      <LaunchBanner agent={agent({ error_kind: "crash", last_error: "exit status: 139" })} />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("Agent stopped unexpectedly");
+    expect(text).toContain("exit status: 139");
+    expect(text).toContain("Resume");
+  });
+
+  it("treats a host too old to name the kind as a failure of the process", () => {
+    const { container } = render(<LaunchBanner agent={agent({ last_error: "boom" })} />);
+    expect(container.textContent).toContain("Agent stopped unexpectedly");
+  });
+});

@@ -21,6 +21,7 @@ import { workspaceTypeOptionsFor } from "@/store/workspaceTypes";
 import { isCloudKind } from "@/util/workspaceKind";
 import { WorkflowComposer, WorkflowHeading } from "@/workflows/run/WorkflowComposer";
 import { creationNote } from "./creationNote";
+import { DraftSignInNotice } from "./DraftSignInNotice";
 
 const NO_PROJECTS: ProjectRef[] = [];
 
@@ -183,6 +184,9 @@ export function EmptyWorkspace({ draft }: { draft: DraftAgent }) {
           )}
 
           <div className="empty-composer">
+            {!workflowMode && (
+              <DraftSignInNotice provider={draft.provider} account={draft.account} />
+            )}
             <EnvironmentFrame
               // Which machine the workspace runs on, for a quick agent only: a
               // run is launched where its draft is. A draft runs on the host
