@@ -10,6 +10,11 @@
 //! before the spawn watchdog starts counting, so a slow sign-in server or a
 //! Keychain prompt costs neither.
 //!
+//! Every launch, of every provider, passes one gate (`launch_login`): an
+//! account known to have no login refuses the launch as a sign-in owed
+//! (`Error::SignInOwed`) before any process exists, so a message held for it
+//! is still held when the sign-in lands (`Supervisor::sign_in_ended`).
+//!
 //! A turn that ended on a spent quota rides the same relaunch-and-resend
 //! path (`observe_limit`): when Settings names another account as the active
 //! one, the agent is restamped onto it and the turn is resent once from
@@ -35,7 +40,7 @@ use super::events::emit_workspace_changed;
 use super::Supervisor;
 
 const GAVE_UP_MSG: &str = "Claude rejected this account's login again after a refresh. \
-     Sign in again under Settings → Providers, then resend.";
+     Sign in again under Settings → Providers.";
 
 const BUSY_MSG: &str = "a turn is in progress";
 
@@ -56,6 +61,15 @@ pub(super) struct Logins {
     last_turn: HashMap<String, PendingMsg>,
     /// Tokens resolved ahead of a launch (`prefetch_login`).
     pub(super) prefetched: HashMap<String, Prefetched>,
+    /// The turn each agent's login gave up on (`LoginVerdict::GaveUp`): the
+    /// message was handed over and the API refused it, so it is in no queue.
+    /// Held for the sign-in that makes the login good again, which sends it
+    /// once more (`owe_turn_again`); dropped by the next turn delivered,
+    /// since the user has moved on or sent it again themselves.
+    owed: HashMap<String, PendingMsg>,
+    /// How many sign-ins each account has seen land (`note_sign_in`), by
+    /// provider and managed account id (`None` for the default).
+    sign_ins: HashMap<(String, Option<String>), u64>,
     /// Agents whose current turn the stream already called a spent quota — a
     /// `rate_limit_event` marked rejected, or claude's own `<synthetic>`
     /// message saying so — ahead of the result that closes it. That result
@@ -75,7 +89,11 @@ pub(super) struct Prefetched {
     /// The stamp it was resolved for: a launch under any other stamp (an
     /// account switch, or a revive racing one) resolves its own.
     account: Option<String>,
-    token: std::result::Result<Option<AccessToken>, String>,
+    /// `None` for a launch that signs in some other way (a key in the
+    /// user's shell). Never a failure: one read ahead of a launch says
+    /// nothing about the login by the time the launch comes, which may be
+    /// after the sign-in that fixed it, so the launch reads the login itself.
+    token: Option<AccessToken>,
 }
 
 impl Prefetched {
@@ -257,18 +275,24 @@ impl Supervisor {
             return Ok(None);
         }
         let token = claude_login::launch_token(account, rejected).await;
-        let kept = match &token {
-            Ok(token) => Ok(token.clone()),
-            Err(e) => Err(e.to_string()),
-        };
-        self.logins.lock().prefetched.insert(
-            agent_id.to_string(),
-            Prefetched {
-                at_ms: crate::agent::host_login::now_ms(),
-                account: account.map(str::to_string),
-                token: kept,
-            },
-        );
+        let mut logins = self.logins.lock();
+        match &token {
+            Ok(token) => {
+                logins.prefetched.insert(
+                    agent_id.to_string(),
+                    Prefetched {
+                        at_ms: crate::agent::host_login::now_ms(),
+                        account: account.map(str::to_string),
+                        token: token.clone(),
+                    },
+                );
+            }
+            // Nothing is kept of a failure, and nothing older either: the
+            // launch reads the login again (`Prefetched::token`).
+            Err(_) => {
+                logins.prefetched.remove(agent_id);
+            }
+        }
         token
     }
 
@@ -286,19 +310,97 @@ impl Supervisor {
             .is_some_and(|p| p.fits(record, now))
     }
 
-    /// The token this launch of `record` signs in with: the one kept by
-    /// `prefetch_login` while it is recent, else resolved now.
+    /// The gate every launch of `record` passes before a process is made for
+    /// it: the login it runs under, read now. `Ok` carries the token a claude
+    /// launch signs in with (`None` for a provider that takes none from the
+    /// host, or a claude signed in by the user's shell). An account known to
+    /// have no login refuses the launch as [`Error::SignInOwed`]: claude's by
+    /// its token source, any other account provider's by the sign-in probe,
+    /// whose `unknown` is let through as everywhere else.
+    ///
+    /// A refusal is read once more when a sign-in for the account landed
+    /// while it was being read (`note_sign_in`): that sign-in found the agent
+    /// still launching and left it to this launch.
     pub(super) async fn launch_login(
         &self,
         agent_id: &str,
         record: &AgentRecord,
     ) -> Result<Option<AccessToken>> {
-        let kept = self.logins.lock().prefetched.remove(agent_id);
-        if let Some(kept) = kept.filter(|p| p.fits(record, crate::agent::host_login::now_ms())) {
-            return kept.token.map_err(Error::Other);
+        self.read_past_a_sign_in(record, || self.read_launch_login(agent_id, record))
+            .await
+    }
+
+    /// `read` the login of `record`'s account, and once more if it was
+    /// refused as a sign-in owed while a sign-in for that account landed.
+    async fn read_past_a_sign_in<F, Fut>(
+        &self,
+        record: &AgentRecord,
+        read: F,
+    ) -> Result<Option<AccessToken>>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Result<Option<AccessToken>>>,
+    {
+        let seen = self.sign_ins(record);
+        match read().await {
+            Err(e) if e.owes_sign_in() && self.sign_ins(record) != seen => {
+                tracing::info!(
+                    agent_id = %record.id,
+                    "the account was signed in while its launch read the login; reading again"
+                );
+                read().await
+            }
+            login => login,
         }
-        let rejected = self.logins.lock().rejected.get(agent_id).copied();
-        claude_login::launch_token(record.account.as_deref(), rejected).await
+    }
+
+    /// One reading for [`Self::launch_login`]: the token `prefetch_login`
+    /// kept while it is recent, else the login as it is now.
+    async fn read_launch_login(
+        &self,
+        agent_id: &str,
+        record: &AgentRecord,
+    ) -> Result<Option<AccessToken>> {
+        let provider = record.provider.as_str();
+        if provider == "claude" {
+            let kept = self.logins.lock().prefetched.remove(agent_id);
+            if let Some(kept) = kept.filter(|p| p.fits(record, crate::agent::host_login::now_ms()))
+            {
+                return Ok(kept.token);
+            }
+            let rejected = self.logins.lock().rejected.get(agent_id).copied();
+            return claude_login::launch_token(record.account.as_deref(), rejected).await;
+        }
+        if accounts::supports_accounts(provider) {
+            let (provider, account) = (provider.to_string(), record.account.clone());
+            tokio::task::spawn_blocking(move || {
+                ensure_signed_in(&provider, managed(account.as_deref()))
+            })
+            .await
+            .map_err(|e| Error::Other(format!("account probe failed: {e}")))??;
+        }
+        Ok(None)
+    }
+
+    /// A sign-in for `account` of `provider` (`None` for the default) has
+    /// landed: a launch reading that login right now reads it again rather
+    /// than report what it was (`launch_login`).
+    pub(super) fn note_sign_in(&self, provider: &str, account: Option<&str>) {
+        let key = (provider.to_string(), managed(account).map(str::to_string));
+        *self.logins.lock().sign_ins.entry(key).or_default() += 1;
+    }
+
+    fn sign_ins(&self, record: &AgentRecord) -> u64 {
+        let key = (
+            record.provider.clone(),
+            managed(record.account.as_deref()).map(str::to_string),
+        );
+        self.logins
+            .lock()
+            .sign_ins
+            .get(&key)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// The launch replaced a rejected token, so the mark has done its job.
@@ -335,6 +437,7 @@ impl Supervisor {
         logins.retrying.remove(agent_id);
         logins.last_turn.remove(agent_id);
         logins.prefetched.remove(agent_id);
+        logins.owed.remove(agent_id);
         logins.limited.remove(agent_id);
         logins.moved.remove(agent_id);
     }
@@ -403,7 +506,8 @@ impl Supervisor {
         ctx: &Arc<EngineCtx>,
         agent_id: &str,
     ) -> Result<()> {
-        // A failure here is kept and surfaces from the launch, under the lock.
+        // A failure here surfaces under the lock, where the login is read
+        // again before the running process is stopped.
         let _ = self.prefetch_login(agent_id).await;
         let _lifecycle_guard = self.agent_lifecycle.lock().await;
         self.relaunch_locked(ctx, agent_id).await
@@ -437,10 +541,6 @@ impl Supervisor {
         // stopped, so it keeps working on the token it has.
         if !self.has_prefetched(agent_id, &record) {
             self.prefetch_login(agent_id).await?;
-        } else if let Some(Prefetched { token: Err(e), .. }) =
-            self.logins.lock().prefetched.get(agent_id)
-        {
-            return Err(Error::Other(e.clone()));
         }
         let agent = match self.take_idle(agent_id, &record) {
             Taken::Agent(agent) => Some(agent),
@@ -498,12 +598,22 @@ impl Supervisor {
         .then_some(expiry)
     }
 
-    /// Record the turn just delivered, for a login retry to resend.
+    /// Record the turn just delivered, for a login retry to resend. A turn
+    /// the login gave up on before it is no longer owed (`Logins::owed`).
     pub(super) fn remember_turn(&self, agent_id: &str, msg: &PendingMsg) {
-        self.logins
-            .lock()
-            .last_turn
-            .insert(agent_id.to_string(), msg.clone());
+        let mut logins = self.logins.lock();
+        logins.owed.remove(agent_id);
+        logins.last_turn.insert(agent_id.to_string(), msg.clone());
+    }
+
+    /// Put the turn `agent_id`'s login gave up on back at the head of its
+    /// queue, for the launch on a login that is good again to deliver. A
+    /// no-op when none is owed.
+    pub(super) fn owe_turn_again(&self, agent_id: &str) {
+        let owed = self.logins.lock().owed.remove(agent_id);
+        if let Some(msg) = owed {
+            self.message_queue.lock().requeue_front(agent_id, msg);
+        }
     }
 
     /// Read a managed claude event for a login rejection. Must run *before*
@@ -515,9 +625,11 @@ impl Supervisor {
     /// (`host_login::claude::launch_token`). A rejection of the retry gives up.
     ///
     /// The budget is one retry per attempt, not per agent: giving up clears
-    /// it, so the user's next send after signing in again gets its own
-    /// refresh and relaunch — which is how the new sign-in reaches a process
-    /// still running on the dead token.
+    /// it, so a send after signing in again gets its own refresh and
+    /// relaunch. Giving up also keeps the turn it gave up on
+    /// (`Logins::owed`): the sign-in relaunches the process, which is still
+    /// running on the dead token, and sends that turn once more
+    /// (`Supervisor::sign_in_ended`).
     pub(super) fn observe_login(&self, agent_id: &str, event: &Value) -> LoginVerdict {
         if event.get("type").and_then(Value::as_str) != Some("result") {
             return LoginVerdict::Fine;
@@ -540,6 +652,9 @@ impl Supervisor {
             let mut logins = self.logins.lock();
             if !logins.retrying.insert(agent_id.to_string()) {
                 logins.retrying.remove(agent_id);
+                if let Some(msg) = logins.last_turn.get(agent_id).cloned() {
+                    logins.owed.insert(agent_id.to_string(), msg);
+                }
                 return LoginVerdict::GaveUp;
             }
             logins.rejected.insert(agent_id.to_string(), expiry);
@@ -730,13 +845,15 @@ impl Supervisor {
         LoginVerdict::Retrying
     }
 
-    /// Surface a login that failed its retry, once the turn has closed.
+    /// Surface a login that failed its retry, once the turn has closed: a
+    /// sign-in owed, with the process left up on its dead token for the
+    /// sign-in to relaunch.
     pub(super) fn report_login_failure(&self, ctx: &Arc<EngineCtx>, agent_id: &str) {
         self.set_status(
             ctx,
             agent_id,
             AgentStatus::Error,
-            Some(GAVE_UP_MSG.to_string()),
+            Some(Error::SignInOwed(GAVE_UP_MSG.into()).to_string()),
         );
     }
 }

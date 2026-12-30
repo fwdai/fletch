@@ -454,6 +454,15 @@ export const fixFor = (p: HostProvider): string =>
       // would be a dead end.
       "sign it in there; its CLI has no login command";
 
+/** How `providerId` is signed in on `env`, a paired host, as a sentence. For
+ *  a notice about an agent the host itself could not sign in: said even when
+ *  the host's last `host_providers` answer reads otherwise or lists nothing,
+ *  since that answer is from the handshake and the failure is from now. */
+export function hostSignInFix(env: EnvironmentEntry, providerId: string): string {
+  const row = env.providers?.find((p) => p.id === providerId);
+  return `On ${env.name}: ${row ? fixFor(row) : "sign it in there"}.`;
+}
+
 /** Why `providerId` can't be spawned in `env`, or null when it can.
  *
  *  Null is also the answer whenever the client does not *know*: the local

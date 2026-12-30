@@ -14,6 +14,7 @@ use crate::message_queue::{decide_delivery, Delivery, PendingMsg};
 use crate::workspace::{AgentRecord, AgentStatus};
 
 use super::events::{emit_task, emit_turn_sent, emit_turn_started};
+use super::lifecycle::Revived;
 use super::{transition_active, Supervisor};
 
 impl Supervisor {
@@ -305,7 +306,13 @@ impl Supervisor {
     /// `Spawning` status event tells the frontend what's happening and the
     /// flushed turn tells it when the agent picked the message up.
     ///
-    /// Safe to fire more than once (a user sending twice in a row): `resume_agent`
+    /// The queue has one owner at each step, and each reads the user's stop
+    /// once: a launch delivers what is held as its process comes up
+    /// (`keep_process`), and only a revive that found the process already
+    /// there drains for itself. A stop made while the session comes back
+    /// therefore holds the message, whoever brought it back.
+    ///
+    /// Safe to fire more than once (a user sending twice in a row): `revive`
     /// serializes on `agent_lifecycle` and no-ops once the agent is live, and
     /// `flush_queued` drains under the queue lock, so a second call finds nothing
     /// left to send rather than double-delivering.
@@ -317,26 +324,22 @@ impl Supervisor {
                 agent_id,
                 "reviving a resting session to deliver a held message"
             );
-            if let Err(e) = self.clone().resume_agent(ctx.clone(), &agent_id).await {
+            match self.revive(&ctx, &agent_id).await {
                 // A launch that failed left the status Error with this reason,
                 // so the user sees why; the message stays queued and a later
                 // successful revive still delivers it. Its turn is not coming
                 // now, which a resume refused before it launched has yet to
                 // say.
-                tracing::warn!(error = %e, agent_id, "revive for a held message failed");
-                self.settle_turn(&ctx, &agent_id);
-                return;
+                Err(e) => {
+                    tracing::warn!(error = %e, agent_id, "revive for a held message failed");
+                    self.settle_turn(&ctx, &agent_id);
+                }
+                Ok(Revived::Launched) => {}
+                // A concurrent respawn had already restored the agent, and
+                // may have drained before this message was held: nobody else
+                // owns it then.
+                Ok(Revived::AlreadyUp) => drain_message_queue(&self, &ctx, &agent_id),
             }
-            // `start_process` drains the queue itself on the spawn-completion
-            // Idle, so this is usually a no-op. It still matters when the revive
-            // no-oped because a concurrent respawn had already restored the
-            // agent — then nobody else owns this message. Locked for the flush
-            // only, never across the spawn (`Supervisor::delivery_locks`).
-            let _delivering = self.lock_delivery(&agent_id).await;
-            if let Err(e) = flush_queued(&self, &ctx, &agent_id).await {
-                tracing::warn!(error = %e, agent_id, "post-revive queue flush failed");
-            }
-            self.settle_turn(&ctx, &agent_id);
         });
     }
 
@@ -870,6 +873,7 @@ mod tests {
     use crate::supervisor::tests::{
         committed_repo, record_in_checkouts, record_with_status, test_supervisor,
     };
+    use crate::supervisor::tests::{handed, scripted_process};
     use std::time::Duration;
 
     /// Only a message that names a granted folder waits for the relaunch that
@@ -1363,9 +1367,16 @@ mod tests {
             .unwrap();
         assert!(held, "no process to deliver to: the message is held");
 
-        // The revive runs on its own task.
-        for _ in 0..200 {
-            if sup.turn_since("yosemite").is_none() {
+        // The revive runs on its own task, and closes the turn before it
+        // says so: wait for both.
+        let closed = || {
+            sup.turn_since("yosemite").is_none()
+                && statuses_said(&sink)
+                    .last()
+                    .is_some_and(|(_, turn)| turn.is_none())
+        };
+        for _ in 0..500 {
+            if closed() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -1459,6 +1470,66 @@ mod tests {
             .await
             .unwrap()
             .is_some());
+    }
+
+    // ── a relaunch at a turn's end ────────────────────────────────────────
+
+    /// `yosemite` at a turn's end with a follow-up queued and a relaunch that
+    /// waited for it (a model change, a folder grant), relaunched: the file
+    /// its new process appends what it is handed to. The provider takes no
+    /// login from the host, so the launch needs none.
+    async fn relaunched_with_a_follow_up(
+        dir: &std::path::Path,
+        stopped: bool,
+    ) -> (Arc<Supervisor>, std::path::PathBuf) {
+        let checkout = committed_repo(dir, "repo").await;
+        let sup = Arc::new(test_supervisor());
+        let (ctx, _sink, _dir) = crate::host::ctx::test_ctx();
+        ctx.set_supervisor(sup.clone());
+        let mut record = record_in_checkouts(&sup, "yosemite", std::slice::from_ref(&checkout));
+        record.provider = "opencode".into();
+        sup.workspace.add_agent(&mut record).unwrap();
+        let log = scripted_process(&sup, "yosemite", dir, None);
+        live_process(&sup, dir);
+        sup.statuses
+            .lock()
+            .insert("yosemite".into(), AgentStatus::Idle);
+        sup.persist_and_enqueue("yosemite", msg("t-next", "the follow-up"));
+        if stopped {
+            sup.interrupted.lock().insert("yosemite".into());
+        }
+
+        sup.respawn_agent_preserving_session(&ctx, "yosemite")
+            .await
+            .unwrap();
+        (sup, log)
+    }
+
+    /// The follow-ups queued during the turn reach the relaunched process,
+    /// once: its launch delivers them, and the relaunch sends nothing more.
+    #[tokio::test]
+    async fn a_relaunch_at_a_turns_end_delivers_the_follow_ups_once() {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, log) = relaunched_with_a_follow_up(td.path(), false).await;
+
+        assert_eq!(handed(&log, "the follow-up", 1).await, 1);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(handed(&log, "the follow-up", 1).await, 1);
+        assert!(sup.message_queue.lock().is_empty("yosemite"));
+    }
+
+    /// A turn the user stopped keeps its follow-ups through the relaunch: the
+    /// stop is read once, by the launch, and holds them.
+    #[tokio::test]
+    async fn a_stop_holds_the_follow_ups_through_a_relaunch() {
+        let td = tempfile::tempdir().unwrap();
+        let (sup, log) = relaunched_with_a_follow_up(td.path(), true).await;
+
+        assert_eq!(sup.status_of("yosemite"), Some(AgentStatus::Idle));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let handed = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(!handed.contains("the follow-up"), "{handed}");
+        assert_eq!(sup.message_queue.lock().turn_ids("yosemite"), ["t-next"]);
     }
 
     // ── turn outcomes ─────────────────────────────────────────────────────

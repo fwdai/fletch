@@ -19,13 +19,19 @@ use crate::workspace::{AgentStatus, ClosedTurn, TurnOutcome};
 /// The kind of a failure only a sign-in by the user ends.
 pub const AUTH: &str = "auth";
 
-/// The kind of the failure an agent rests in, as its clients are told it:
-/// `None` unless the agent is in `Error` and says why.
+/// The kind of the failure an agent rests in, as its clients are told it and
+/// as its recovery reads it. Said only of a failure whose maker named it
+/// (`Error::SignInOwed`): `None` for an agent that is not in `Error`, and for
+/// every failure nothing named. Never [`classify`]'s reading, which guesses
+/// from the words: good enough to count failures by, and wrong to act on,
+/// since any failure may quote a path or a status that reads like a login's.
 pub(super) fn error_kind(status: &AgentStatus, last_error: Option<&str>) -> Option<&'static str> {
     if *status != AgentStatus::Error {
         return None;
     }
-    last_error.map(classify)
+    last_error
+        .is_some_and(crate::error::owes_sign_in)
+        .then_some(AUTH)
 }
 
 /// The categorical kind of a turn's error. Every value is a fixed label; the
@@ -227,16 +233,33 @@ mod tests {
         }
     }
 
-    /// A launch refused for want of a login is read as `auth` from the very
-    /// text the login engine writes, so the two cannot drift apart: that kind
-    /// is what offers the user a sign-in instead of a restart.
+    /// A launch refused because its login is gone names itself a sign-in
+    /// owed, whichever login engine refused it, and keeps the name once it is
+    /// stored as text. One refused because the login could not be read just
+    /// now does not: signing in again would not help.
     #[test]
     fn a_launch_refused_for_its_login_is_an_auth_failure() {
         use crate::agent::host_login::claude::LoginError;
-        for refusal in [LoginError::SignedOut, LoginError::Revoked] {
-            let message = refusal.to_string();
-            assert_eq!(classify(&message), AUTH, "{message:?}");
-            assert_eq!(error_kind(&AgentStatus::Error, Some(&message)), Some(AUTH));
+        use crate::agent::host_login::codex::CodexLoginError;
+        use crate::error::Error;
+        let owed = [
+            Error::from(LoginError::SignedOut),
+            Error::from(LoginError::Revoked),
+            Error::from(CodexLoginError::Revoked),
+        ];
+        for refusal in owed {
+            assert!(refusal.owes_sign_in(), "{refusal}");
+            let stored = refusal.to_string();
+            assert_eq!(error_kind(&AgentStatus::Error, Some(&stored)), Some(AUTH));
+        }
+        let unread = [
+            Error::from(LoginError::Unavailable("offline".into())),
+            Error::from(CodexLoginError::Unavailable("offline".into())),
+        ];
+        for refusal in unread {
+            assert!(!refusal.owes_sign_in(), "{refusal}");
+            let stored = refusal.to_string();
+            assert_eq!(error_kind(&AgentStatus::Error, Some(&stored)), None);
         }
     }
 
@@ -244,12 +267,25 @@ mod tests {
     /// on the record of one that has moved on says nothing about it now.
     #[test]
     fn only_an_agent_in_error_has_an_error_kind() {
-        assert_eq!(error_kind(&AgentStatus::Idle, Some("login expired")), None);
+        let owed = crate::error::Error::SignInOwed("the login is gone".into()).to_string();
+        assert_eq!(error_kind(&AgentStatus::Idle, Some(&owed)), None);
         assert_eq!(error_kind(&AgentStatus::Error, None), None);
-        assert_eq!(
-            error_kind(&AgentStatus::Error, Some("exit status: 139")),
-            Some("crash")
-        );
+        assert_eq!(error_kind(&AgentStatus::Error, Some(&owed)), Some(AUTH));
+    }
+
+    /// A failure that merely reads like a login's is not one: the words a
+    /// checkout or a crash quotes (a path, a status) are telemetry's to guess
+    /// at, and never offer a sign-in or let one clear the failure.
+    #[test]
+    fn a_failure_that_only_reads_like_a_logins_has_no_kind() {
+        for message in [
+            "checkout of /repos/credentials failed: permission denied",
+            "git command failed: 403 Forbidden",
+            "exit status: 1: not logged in",
+        ] {
+            assert_eq!(classify(message), AUTH, "{message:?}");
+            assert_eq!(error_kind(&AgentStatus::Error, Some(message)), None);
+        }
     }
 
     #[test]

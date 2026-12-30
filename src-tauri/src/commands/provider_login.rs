@@ -142,9 +142,12 @@ pub fn open_provider_login(
             if let Some(sessions) = app.try_state::<ProviderLoginSessions>() {
                 sessions.lock().remove(&id_exit);
             }
-            if exit.success {
-                resume_waiting_workspaces(&app, provider_exit.clone(), account_exit.clone());
-            }
+            resume_waiting_workspaces(
+                &app,
+                provider_exit.clone(),
+                account_exit.clone(),
+                exit.success,
+            );
             let _ = app.emit(
                 "provider-login:exit",
                 LoginExitPayload {
@@ -159,11 +162,19 @@ pub fn open_provider_login(
     Ok(())
 }
 
-/// A sign-in of `account` ended cleanly: the workspaces that rested on its
-/// refused login carry on, the ones holding a message with that message
-/// (`Supervisor::resume_after_sign_in`, which checks the account really is
-/// signed in now). Fire-and-forget, off the PTY's exit thread.
-fn resume_waiting_workspaces(app: &AppHandle, provider: String, account: Option<String>) {
+/// A sign-in of `account` ended, cleanly when `completed`: if the account has
+/// a login now, the workspaces that rested on its refused login carry on, the
+/// ones holding a message with that message. Asked on every ending, since a
+/// flow closed after the browser was done, or one that failed a later step,
+/// may have signed the account in all the same: the supervisor reads the
+/// login itself (`Supervisor::sign_in_ended`). Fire-and-forget, off the PTY's
+/// exit thread.
+fn resume_waiting_workspaces(
+    app: &AppHandle,
+    provider: String,
+    account: Option<String>,
+    completed: bool,
+) {
     let (Some(sup), Some(ctx)) = (
         app.try_state::<Arc<Supervisor>>(),
         app.try_state::<Arc<EngineCtx>>(),
@@ -173,7 +184,7 @@ fn resume_waiting_workspaces(app: &AppHandle, provider: String, account: Option<
     let (sup, ctx) = (sup.inner().clone(), ctx.inner().clone());
     tauri::async_runtime::spawn(async move {
         if let Err(e) = sup
-            .resume_after_sign_in(&ctx, &provider, account.as_deref())
+            .sign_in_ended(&ctx, &provider, account.as_deref(), completed)
             .await
         {
             tracing::warn!(error = %e, provider, "resuming workspaces after a sign-in failed");

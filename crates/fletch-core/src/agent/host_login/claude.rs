@@ -131,7 +131,16 @@ impl From<super::LoginError> for LoginError {
 
 impl From<LoginError> for crate::error::Error {
     fn from(e: LoginError) -> Self {
-        Self::Other(e.to_string())
+        launch_failure(&e, e.to_string())
+    }
+}
+
+/// `error` as a launch's failure, in `words`: a login that is gone is a
+/// sign-in owed, one that could not be read just now is not.
+fn launch_failure(error: &LoginError, words: String) -> crate::error::Error {
+    match error {
+        LoginError::SignedOut | LoginError::Revoked => crate::error::Error::SignInOwed(words),
+        LoginError::Unavailable(_) => crate::error::Error::Other(words),
     }
 }
 
@@ -215,7 +224,7 @@ pub async fn launch_token(
                 }
                 Some(reason) => {
                     tracing::warn!(error = %e, "default claude login unusable and nothing else can sign the launch in");
-                    Err(crate::error::Error::Other(reason))
+                    Err(launch_failure(&e, reason))
                 }
             }
         }
@@ -242,7 +251,7 @@ fn default_launch_refusal(
             store()
         ),
         LoginError::Revoked => {
-            format!("Claude Code's login expired or was revoked. {SIGN_IN}, then resend.")
+            format!("Claude Code's login expired or was revoked. {SIGN_IN}.")
         }
         LoginError::Unavailable(reason) => format!(
             "Claude Code's login couldn't be used: {reason}. Agents can't reach the Keychain \

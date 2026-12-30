@@ -9,9 +9,9 @@ import { Button } from "@/components/ui/Button";
 import { PROVIDER_DETAIL } from "@/data/providerDetail";
 import { type ProviderId, providerLabel } from "@/data/providers";
 import { useAppStore } from "@/store";
-import { useHostEntry } from "@/store/capabilities";
+import { hostSignInFix, useHostEntry } from "@/store/capabilities";
 
-export type { SignedOutAccount } from "./signedOutAccount";
+export type { LocalLogins, SignedOutAccount } from "./signedOutAccount";
 export { signedOutAccount } from "./signedOutAccount";
 export { useSignedOutAccount } from "./useSignedOutAccount";
 
@@ -35,11 +35,13 @@ interface Props {
  *  surface that can be stopped by a missing login (a workspace that could not
  *  start, the new-workspace composer).
  *
- *  A login is this Mac's to make only for this Mac's agents: a remote host's
- *  gets the words and no button. A provider whose CLI has no sign-in command
- *  is sent to Settings, where its own instructions are. */
+ *  A login is this Mac's to make only for this Mac's agents: a paired host's
+ *  gets no button, and the host's own way to sign the provider in instead
+ *  (`hostSignInFix`). A provider whose CLI has no sign-in command is sent to
+ *  Settings, where its own instructions are. */
 export function SignInNotice({ provider, accountId, title, detail, actions, placement }: Props) {
-  const remote = useHostEntry().kind === "remote";
+  const env = useHostEntry();
+  const remote = env.kind === "remote";
   const refreshProviderAuth = useAppStore((s) => s.refreshProviderAuth);
   const openSettingsScreen = useAppStore((s) => s.openSettingsScreen);
   const [open, setOpen] = useState(false);
@@ -69,11 +71,7 @@ export function SignInNotice({ provider, accountId, title, detail, actions, plac
         <div className="signin-notice-text">
           <span className="signin-notice-title">{title}</span>
           {detail && <span className="signin-notice-detail">{detail}</span>}
-          {remote && (
-            <span className="signin-notice-detail">
-              Sign in on the host, under Settings › Providers.
-            </span>
-          )}
+          {remote && <span className="signin-notice-detail">{hostSignInFix(env, provider)}</span>}
         </div>
         {actions}
         {!remote &&

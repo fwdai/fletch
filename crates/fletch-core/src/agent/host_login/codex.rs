@@ -198,7 +198,10 @@ impl std::fmt::Display for CodexLoginError {
 
 impl From<CodexLoginError> for crate::error::Error {
     fn from(e: CodexLoginError) -> Self {
-        Self::Other(e.to_string())
+        match e {
+            CodexLoginError::Revoked => Self::SignInOwed(e.to_string()),
+            CodexLoginError::Unavailable(_) => Self::Other(e.to_string()),
+        }
     }
 }
 

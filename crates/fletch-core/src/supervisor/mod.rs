@@ -183,6 +183,11 @@ pub struct Supervisor {
     /// Claude logins that drew a 401, and the one retry each gets (see
     /// `login_refresh`). In-memory only.
     logins: Mutex<login_refresh::Logins>,
+    /// Stand-ins for the processes of the agents named, so a test can take a
+    /// launch all the way through (`Supervisor::start_process`): each call
+    /// makes the process one launch of the agent gets.
+    #[cfg(test)]
+    pub(super) scripted: Mutex<HashMap<String, ScriptedProcess>>,
     /// Fan-out of every runtime status transition (see [`StatusEvent`]). Held
     /// as the sender; subscribers call [`Supervisor::subscribe_status`]. The
     /// supervisor never reads it, so a dropped-receiver `send` error is ignored.
@@ -202,6 +207,9 @@ pub struct Supervisor {
 /// finds itself superseded wherever it is, keeps no process, and reports
 /// nothing: its late failure cannot mark the agent failed, and its timeout
 /// cannot fire on an attempt that came after it.
+#[cfg(test)]
+pub(super) type ScriptedProcess = Arc<dyn Fn() -> Agent + Send + Sync>;
+
 #[derive(Debug, Clone)]
 pub(super) struct Launch {
     agent_id: String,
@@ -240,6 +248,8 @@ impl Supervisor {
             verify_inflight: Arc::new(Mutex::new(HashSet::new())),
             live_turns: Mutex::new(HashMap::new()),
             logins: Mutex::new(login_refresh::Logins::default()),
+            #[cfg(test)]
+            scripted: Mutex::new(HashMap::new()),
             // Capacity is generous: a lagging subscriber gets `Lagged` and
             // re-reads `status_of`, so overflow degrades to a resync, never a
             // lost terminal state. 1024 covers bursts across many live agents.
@@ -1265,6 +1275,50 @@ mod tests {
         );
         record.status = status;
         record
+    }
+
+    /// Stand a process in for every launch of `id` from here on: one that
+    /// appends whatever it is handed to the file returned, so a test can
+    /// take a launch all the way through and read what reached the agent.
+    /// `login_expires_at_ms` is the host token each would have launched on.
+    pub(super) fn scripted_process(
+        sup: &Supervisor,
+        id: &str,
+        dir: &Path,
+        login_expires_at_ms: Option<i64>,
+    ) -> PathBuf {
+        let handed = dir.join(format!("{id}-handed.log"));
+        let script = format!("cat >> '{}'", handed.display());
+        let cwd = dir.to_path_buf();
+        sup.scripted.lock().insert(
+            id.to_string(),
+            Arc::new(move || {
+                Agent::over_process(
+                    Path::new("/bin/sh"),
+                    &["-c".to_string(), script.clone()],
+                    &cwd,
+                    login_expires_at_ms,
+                    |_| {},
+                )
+            }),
+        );
+        handed
+    }
+
+    /// How many times `text` was handed to a [`scripted_process`], once it
+    /// has been at least `at_least` times; panics if it never is.
+    pub(super) async fn handed(log: &Path, text: &str, at_least: usize) -> usize {
+        for _ in 0..300 {
+            let count = std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .matches(text)
+                .count();
+            if count >= at_least {
+                return count;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("`{text}` never reached the process {at_least} time(s)");
     }
 
     /// A git repo with one commit at `<dir>/<name>`, standing in for a checkout.

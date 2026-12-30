@@ -125,10 +125,10 @@ export interface AgentRecord {
   lineage?: SessionLineage | null;
   created_at: string;
   last_error?: string | null;
-  /** What kind of failure `last_error` is while `status` is `error`
-   *  (`SIGN_IN_ERROR`, or a failure of the process: `crash`, `timeout`, …).
+  /** What kind of failure `last_error` is while `status` is `error`, when the
+   *  host named one: `SIGN_IN_ERROR` today, null for every other failure.
    *  Runtime state the host lays over the record. Absent from a host before
-   *  it, which reads as a failure of the process. */
+   *  it, which reads the same as null. */
   error_kind?: string | null;
   /** When the turn the agent owes its user began, epoch millis; null while it
    *  owes none. Runtime state the host lays over the record, like `status`.

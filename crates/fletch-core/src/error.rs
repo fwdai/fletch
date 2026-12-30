@@ -38,8 +38,34 @@ pub enum Error {
     #[error("{0}")]
     CloudGone(String),
 
+    /// A provider account with no login an agent can be launched on: signed
+    /// out, or refused by its vendor. Distinct because only a sign-in ends
+    /// it, so whatever rests on it is offered that sign-in and carries on
+    /// once it lands, where any other failure is offered a retry. Made by
+    /// the code that read the login, never guessed from a message. Its text
+    /// opens with [`SIGN_IN_OWED`], so the kind survives where a failure is
+    /// kept as text (an agent's stored `last_error`): [`owes_sign_in`].
+    #[error("{prefix}{0}", prefix = SIGN_IN_OWED)]
+    SignInOwed(String),
+
     #[error("{0}")]
     Other(String),
+}
+
+/// How [`Error::SignInOwed`] reads, and so how a stored failure is known for
+/// one. Stored with every such failure: changing it leaves the ones already
+/// stored reading as plain failures.
+pub const SIGN_IN_OWED: &str = "Sign-in needed: ";
+
+/// Whether `failure`, an error kept as text, is an [`Error::SignInOwed`].
+pub fn owes_sign_in(failure: &str) -> bool {
+    failure.starts_with(SIGN_IN_OWED)
+}
+
+impl Error {
+    pub fn owes_sign_in(&self) -> bool {
+        matches!(self, Self::SignInOwed(_))
+    }
 }
 
 /// The box runtime's errors read as plain text: none of them is one a caller

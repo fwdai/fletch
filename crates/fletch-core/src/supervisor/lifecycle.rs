@@ -28,7 +28,7 @@ use super::events::{
     emit_agent_event, emit_effort, emit_folder_grants, emit_model, emit_repo_added,
     emit_spawn_progress, emit_workspace_changed, SpawnStage,
 };
-use super::messaging::{drain_message_queue, flush_queued, mark_user_turn_started};
+use super::messaging::{drain_message_queue, mark_user_turn_started};
 use super::rpc_watch::spawn_rpc_watcher;
 use super::{transition_active, Launch, Supervisor};
 
@@ -287,6 +287,9 @@ struct ProcessLaunch {
     per_turn: bool,
     start: SessionStart,
     my_gen: u64,
+    /// The token a claude launch signs in with, from the launch's login gate
+    /// (`Supervisor::launch_login`).
+    login: Option<crate::agent::host_login::claude::AccessToken>,
     /// The run blackboard dir to grant a workflow step agent (§8), derived from
     /// the record's `owner_run_id`. `None` for a normal, non-run-owned agent.
     blackboard: Option<PathBuf>,
@@ -1199,6 +1202,18 @@ impl Supervisor {
         self.settle_before_acting(agent_id).await?;
         let record = self.workspace.agent(agent_id)?;
         let _held = self.hold_checkouts_of(&record)?;
+        // The login gate, ahead of everything made for the process: an
+        // account with no login refuses the launch here, as a sign-in owed,
+        // for every provider and on every launch path. A resume therefore
+        // always starts on a token with the full refresh margin ahead of it,
+        // usually the one its caller resolved before taking the lifecycle
+        // lock (`prefetch_login`), and a token the API rejected
+        // (`observe_login`) is replaced even if it looks unexpired.
+        let login = self.launch_login(agent_id, &record).await?;
+        #[cfg(test)]
+        if let Some(process) = self.scripted.lock().get(agent_id).cloned() {
+            return self.keep_process(ctx, launch, Arc::new(process()));
+        }
         let per_turn = is_per_turn_provider(&record.provider);
         // `None` only for a per-turn agent before its first turn
         // (`AgentRecord::launch_session`).
@@ -1380,6 +1395,7 @@ impl Supervisor {
                     per_turn,
                     start,
                     my_gen,
+                    login,
                     blackboard,
                     // Derived from the purpose, like the caps above: a reviewer
                     // reads the coder's checkout it adopts and must not be able
@@ -1390,13 +1406,41 @@ impl Supervisor {
             )
             .await?;
 
+        self.keep_process(ctx, launch, Arc::new(agent))?;
+
+        // Watch this agent's RPC mailbox for the life of this generation,
+        // executing allowlisted ops and writing responses back.
+        spawn_rpc_watcher(
+            self.clone(),
+            ctx.clone(),
+            agent_id_str,
+            rpc_dispatcher,
+            rpc_dir,
+            my_gen,
+        );
+
+        Ok(())
+    }
+
+    /// Make `agent`, the process `launch` brought up, its agent's: kept,
+    /// the launch settled `Idle`, and whatever was held for it on its way.
+    /// The one place a held message meets a process that has just come up,
+    /// so the one place a stop made meanwhile holds it back
+    /// (`drain_message_queue`): whoever asked for the launch delivers
+    /// nothing after it.
+    fn keep_process(
+        self: &Arc<Self>,
+        ctx: &Arc<EngineCtx>,
+        launch: &Launch,
+        agent: Arc<Agent>,
+    ) -> Result<()> {
+        let agent_id = launch.agent_id();
         // Kept only by a launch that is still its agent's: one ended while
         // the process was coming up (a stop of its machine, the spawn timeout,
         // a teardown) lets the process go and reports nothing, since whoever
         // ended it already left the agent as it should be. Checked under the
         // `agents` lock, so an end that comes after this finds the process in
         // the map and takes it down itself.
-        let agent = Arc::new(agent);
         {
             let mut agents = self.agents.lock();
             if self.launch_superseded(launch) {
@@ -1404,7 +1448,7 @@ impl Supervisor {
                 let _ = agent.shutdown();
                 return Err(launch_ended());
             }
-            agents.insert(agent_id_str.clone(), agent.clone());
+            agents.insert(agent_id.to_string(), agent.clone());
         }
 
         // Initial status is always Idle now — at process start there's
@@ -1418,8 +1462,8 @@ impl Supervisor {
         if !promoted && self.launch_superseded(launch) {
             let ours = {
                 let mut agents = self.agents.lock();
-                match agents.get(&agent_id_str) {
-                    Some(current) if Arc::ptr_eq(current, &agent) => agents.remove(&agent_id_str),
+                match agents.get(agent_id) {
+                    Some(current) if Arc::ptr_eq(current, &agent) => agents.remove(agent_id),
                     _ => None,
                 }
             };
@@ -1440,20 +1484,8 @@ impl Supervisor {
         // empty — the common case — and `drain_coalesced` makes it safe against a
         // concurrent FlushNow from a racing second send.
         if promoted {
-            drain_message_queue(self, ctx, &agent_id_str);
+            drain_message_queue(self, ctx, agent_id);
         }
-
-        // Watch this agent's RPC mailbox for the life of this generation,
-        // executing allowlisted ops and writing responses back.
-        spawn_rpc_watcher(
-            self.clone(),
-            ctx.clone(),
-            agent_id_str,
-            rpc_dispatcher,
-            rpc_dir,
-            my_gen,
-        );
-
         Ok(())
     }
 
@@ -1510,6 +1542,7 @@ impl Supervisor {
             per_turn,
             start,
             my_gen,
+            login: oauth_token,
             blackboard,
             adopted_read_only,
         } = launch;
@@ -1689,12 +1722,6 @@ impl Supervisor {
             let session_id = session_id
                 .as_deref()
                 .expect("non-codex agents always have a session id");
-            // Every launch path signs in here, so a resume always starts on a
-            // token with the full refresh margin ahead of it — usually the one
-            // its caller resolved before taking the lifecycle lock
-            // (`prefetch_login`). A token the API rejected (`observe_login`)
-            // is replaced even if it looks unexpired.
-            let oauth_token = self.launch_login(agent_id, record).await?;
             let spec = SpawnSpec {
                 agent_id: &agent_id_str,
                 project_id: &record.project_id,
@@ -1734,19 +1761,43 @@ impl Supervisor {
     }
 
     pub async fn resume_agent(self: Arc<Self>, ctx: Arc<EngineCtx>, agent_id: &str) -> Result<()> {
-        if !self.agents.lock().contains_key(agent_id) {
-            // Kept for the launch below; a failure surfaces there.
-            let _ = self.prefetch_login(agent_id).await;
+        self.revive(&ctx, agent_id).await.map(|_| ())
+    }
+
+    /// Bring `agent_id` back to a process it can work in, and say whether
+    /// that took a launch. One with a process is left as it is, unless the
+    /// process rests on a login the API refused (`report_login_failure`): it
+    /// can't take a new token, so it is relaunched on its session for one,
+    /// with the turn that login gave up on owed again. That relaunch reads
+    /// the login before it stops anything, so while the account is still
+    /// signed out it fails and the process stays.
+    pub(super) async fn revive(
+        self: &Arc<Self>,
+        ctx: &Arc<EngineCtx>,
+        agent_id: &str,
+    ) -> Result<Revived> {
+        if self.agents.lock().contains_key(agent_id) {
+            let record = self.workspace.agent(agent_id)?;
+            if !self.rests_on_sign_in(agent_id, &record) {
+                return Ok(Revived::AlreadyUp);
+            }
+            self.owe_turn_again(agent_id);
+            self.relaunch_with_resume(ctx, agent_id).await?;
+            return Ok(Revived::Launched);
         }
+        // Kept for the launch below, which reads the login itself when this
+        // fails.
+        let _ = self.prefetch_login(agent_id).await;
         let _lifecycle_guard = self.agent_lifecycle.lock().await;
         let record = self.workspace.agent(agent_id)?;
         if self.agents.lock().contains_key(agent_id) {
-            return Ok(());
+            return Ok(Revived::AlreadyUp);
         }
         // Refused here, before the status flips, rather than deep in the
         // launch (`AgentRecord::launch_session`).
         record.launch_session()?;
-        self.launch(&ctx, agent_id, None).await
+        self.launch(ctx, agent_id, None).await?;
+        Ok(Revived::Launched)
     }
 
     /// Change a session's reasoning effort mid-conversation. Persists the new
@@ -2006,9 +2057,9 @@ impl Supervisor {
         // marker is installed before that path waits for this lifecycle lock,
         // so a respawn that won the lock but lost the marker race also stops.
         // The login is resolved first, outside the lock (`prefetch_login`); a
-        // failure is kept and surfaces from the launch.
+        // failure surfaces from the launch, which reads it again.
         let _ = self.prefetch_login(agent_id).await;
-        let lifecycle_guard = self.agent_lifecycle.lock().await;
+        let _lifecycle_guard = self.agent_lifecycle.lock().await;
         let record = match self.workspace.agent(agent_id) {
             Ok(r) => r,
             Err(_) => {
@@ -2040,21 +2091,12 @@ impl Supervisor {
         }
 
         // This respawn passed through a turn-end Idle where the normal queue
-        // drain deferred to us (see `drain_message_queue`). Now that the agent
-        // is back, deliver any follow-ups queued during that turn — unless the
-        // user stopped (A2-A), which we own the interrupt check for here. The
-        // restart is done, so release the app-wide lifecycle lock first rather
-        // than hold it while this agent's delivery lock is awaited.
-        drop(lifecycle_guard);
-        if !self.interrupted.lock().remove(agent_id) {
-            let _delivering = self.lock_delivery(agent_id).await;
-            if let Err(e) = flush_queued(self, ctx, agent_id).await {
-                tracing::warn!(agent_id, error = %e, "post-respawn queue flush failed");
-            }
-        }
-        // Whatever was held through the respawn has its turn by now, or has
-        // none coming (a stop, a flush that put it back).
-        self.settle_turn(ctx, agent_id);
+        // drain deferred to it (see `drain_message_queue`). The launch that
+        // brought the agent back delivered the follow-ups queued during that
+        // turn as its process came up, unless the user stopped (A2-A), and
+        // closed a turn that had none coming (`keep_process`). Nothing is
+        // delivered again here: the stop was read there, once, and a second
+        // look would find it gone and send what it held back.
         Ok(())
     }
 
@@ -2123,6 +2165,16 @@ impl Supervisor {
             }
         }
     }
+}
+
+/// How [`Supervisor::revive`] left an agent that is now up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Revived {
+    /// A launch brought its process up, and delivered what was held for it
+    /// (`Supervisor::keep_process`).
+    Launched,
+    /// Its process was already there; nothing was launched or delivered.
+    AlreadyUp,
 }
 
 /// What a launch ended from outside hands back (`Launch`): not a failure of

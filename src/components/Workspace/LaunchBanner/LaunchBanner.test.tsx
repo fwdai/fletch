@@ -26,7 +26,7 @@ describe("LaunchBanner", () => {
         agent={agent({
           account: "work",
           error_kind: "auth",
-          last_error: "This Claude login has expired or was revoked.",
+          last_error: "Sign-in needed: This Claude login has expired or was revoked.",
         })}
       />,
     );
@@ -42,9 +42,9 @@ describe("LaunchBanner", () => {
     expect(container.textContent).toContain("Claude Code needs you to sign in");
   });
 
-  it("reports a failure of the process with its reason and a Resume", () => {
+  it("reports any other failure with its reason and a Resume", () => {
     const { container } = render(
-      <LaunchBanner agent={agent({ error_kind: "crash", last_error: "exit status: 139" })} />,
+      <LaunchBanner agent={agent({ error_kind: null, last_error: "exit status: 139" })} />,
     );
     const text = container.textContent ?? "";
     expect(text).toContain("Agent stopped unexpectedly");

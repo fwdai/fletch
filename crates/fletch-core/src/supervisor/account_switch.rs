@@ -55,10 +55,10 @@ pub(super) fn managed(account: Option<&str>) -> Option<&str> {
     account.filter(|id| !accounts::is_default(id))
 }
 
-/// Refuse a target whose login the probe reads as signed out. `Unknown` is let
-/// through: the launch is the final word, and a wrong refusal would send the
-/// user chasing a login they already have. Blocking: a Keychain presence check
-/// or a file read.
+/// Refuse a target whose login the probe reads as signed out, as a sign-in
+/// owed. `Unknown` is let through: the launch is the final word, and a wrong
+/// refusal would send the user chasing a login they already have. Blocking: a
+/// Keychain presence check or a file read.
 pub(super) fn ensure_signed_in(provider: &str, target: Option<&str>) -> Result<()> {
     let (status, detail) =
         accounts::probe_account(provider, target.unwrap_or(accounts::DEFAULT_ACCOUNT))?;
@@ -66,8 +66,8 @@ pub(super) fn ensure_signed_in(provider: &str, target: Option<&str>) -> Result<(
         return Ok(());
     }
     let why = detail.map(|d| format!(" ({d})")).unwrap_or_default();
-    Err(Error::Other(format!(
-        "The `{}` account isn't signed in{why}. Sign in under Settings → Providers, then switch.",
+    Err(Error::SignInOwed(format!(
+        "The `{}` account isn't signed in{why}. Sign in under Settings → Providers.",
         label(target)
     )))
 }
@@ -77,7 +77,7 @@ pub(super) fn ensure_signed_in(provider: &str, target: Option<&str>) -> Result<(
 /// provider without accounts, an id with no directory. An account that is
 /// signed out is not refused, as the active one is not: the workspace is
 /// made, its launch says a sign-in is owed, and it starts once that lands
-/// (`Supervisor::resume_after_sign_in`). Takes no account lock: the stamp is
+/// (`Supervisor::sign_in_ended`). Takes no account lock: the stamp is
 /// read at launch, which refuses an account removed since
 /// (`accounts::existing_account_dir`).
 pub(super) fn chosen_account(provider: &str, requested: &str) -> Result<Option<String>> {
@@ -302,37 +302,57 @@ impl Supervisor {
         Ok(moved)
     }
 
-    /// `account` of `provider` (`None` or the default id for the default
-    /// account) has just been signed in: let every workspace resting on that
-    /// account's refused login carry on. One holding a message its user sent
-    /// is launched and handed it (`revive_and_flush`); one holding nothing
-    /// drops the failure and rests, for its next message to start.
+    /// A sign-in flow for `account` of `provider` (`None` or the default id
+    /// for the default account) has ended; `completed` when it ended cleanly.
+    /// If the account now has a login, let every workspace resting on its
+    /// refused login carry on.
+    ///
+    /// What the flow's ending says is not what decides: a CLI can store the
+    /// login and fail a later step, and a user can close the flow once the
+    /// browser is done. So an account provider's login is probed, and a
+    /// workspace is moved when the probe reads signed in, or reads nothing
+    /// either way after a flow that completed. A provider whose login can't
+    /// be probed per account goes by the flow alone.
+    ///
+    /// Each workspace resting on that sign-in (`rests_on_sign_in`) then
+    /// carries on. One with no process and nothing held drops the failure
+    /// and rests, for its next message to start. Any other is revived
+    /// (`revive_and_flush`): one holding a message is launched and handed it,
+    /// and one whose process is still up on the refused login is relaunched
+    /// on the new one, with the turn that login gave up on owed again
+    /// (`revive`). A message the user stopped stays held through all of it.
     ///
     /// Left alone: a workspace resting in any other failure or on another
-    /// account, one with a live process, and a workflow run's step agent,
-    /// whose retries are its scheduler's. A sign-in that left the account
-    /// signed out (the flow was closed early) moves nothing. Returns how many
-    /// workspaces carried on.
-    pub async fn resume_after_sign_in(
+    /// account, and a workflow run's step agent, whose retries are its
+    /// scheduler's. One still launching is left to its launch, which reads
+    /// the login again because of this sign-in (`note_sign_in`). Returns how
+    /// many workspaces carried on.
+    pub async fn sign_in_ended(
         self: &Arc<Self>,
         ctx: &Arc<EngineCtx>,
         provider: &str,
         account: Option<&str>,
+        completed: bool,
     ) -> Result<usize> {
         let target = managed(account);
-        // Only an account provider's login can be probed per account; for the
-        // rest the launch is the judge, and a failure returns the agent to
-        // where it was.
-        if accounts::supports_accounts(provider) {
-            let (p, probed) = (provider.to_string(), target.map(str::to_string));
-            let signed_in =
-                tokio::task::spawn_blocking(move || ensure_signed_in(&p, probed.as_deref()))
+        let signed_in = if accounts::supports_accounts(provider) {
+            let (p, probed) = (provider.to_string(), label(target).to_string());
+            let (status, _) =
+                tokio::task::spawn_blocking(move || accounts::probe_account(&p, &probed))
                     .await
-                    .map_err(|e| Error::Other(format!("account probe failed: {e}")))?;
-            if signed_in.is_err() {
-                return Ok(0);
+                    .map_err(|e| Error::Other(format!("account probe failed: {e}")))??;
+            match status {
+                AuthStatus::SignedIn => true,
+                AuthStatus::SignedOut => false,
+                _ => completed,
             }
+        } else {
+            completed
+        };
+        if !signed_in {
+            return Ok(0);
         }
+        self.note_sign_in(provider, target);
         let mut resumed = 0;
         for (agent_id, stamp) in self.workspace.agents_on_provider(provider)? {
             if managed(stamp.as_deref()) != target {
@@ -345,7 +365,8 @@ impl Supervisor {
                 continue;
             }
             resumed += 1;
-            if self.message_queue.lock().is_empty(&agent_id) {
+            let at_rest = !self.agents.lock().contains_key(&agent_id);
+            if at_rest && self.message_queue.lock().is_empty(&agent_id) {
                 self.rest_past_error(ctx, &agent_id, &record);
             } else {
                 self.clone().revive_and_flush(ctx, &agent_id);
@@ -362,13 +383,14 @@ impl Supervisor {
         Ok(resumed)
     }
 
-    /// Whether `agent_id` has no process and rests in a failure only a
-    /// sign-in ends (`turn_error::AUTH`).
-    fn rests_on_sign_in(&self, agent_id: &str, record: &AgentRecord) -> bool {
+    /// Whether `agent_id` rests in a failure only a sign-in ends
+    /// (`turn_error::AUTH`), with or without a process: a launch refused for
+    /// its login leaves none, a login the API refused mid-session leaves its
+    /// process up (`report_login_failure`).
+    pub(super) fn rests_on_sign_in(&self, agent_id: &str, record: &AgentRecord) -> bool {
         let status = self.effective_status(agent_id, record);
         super::turn_error::error_kind(&status, record.last_error.as_deref())
             == Some(super::turn_error::AUTH)
-            && !self.agents.lock().contains_key(agent_id)
     }
 }
 

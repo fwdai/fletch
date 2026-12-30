@@ -1,6 +1,44 @@
 import { describe, expect, it } from "vitest";
-import type { ProviderAccount } from "@/api/types/providers";
-import { signedOutAccount } from "./signedOutAccount";
+import type { ProviderAccount, ProviderAuthStatus } from "@/api/types/providers";
+import type { HostProvider } from "@/remote/types";
+import type { EnvironmentEntry } from "@/store/environments";
+import { signedOutAccount as signedOutOn } from "./signedOutAccount";
+
+const THIS_MAC: EnvironmentEntry = {
+  id: "local",
+  name: "This Mac",
+  kind: "local",
+  connection: "connected",
+};
+
+/** A paired host that reported `auth` for claude, or nothing at all. */
+const studio = (auth?: HostProvider["auth"]): EnvironmentEntry => ({
+  id: "studio",
+  name: "Studio",
+  kind: "remote",
+  connection: "connected",
+  providers:
+    auth === undefined
+      ? undefined
+      : [
+          {
+            id: "claude",
+            label: "Claude Code",
+            installed: true,
+            version: "2.1.0",
+            auth,
+            loginCommand: "claude /login",
+          },
+        ],
+});
+
+/** On this Mac, as every case below but the paired-host ones asks. */
+const signedOutAccount = (
+  provider: string,
+  accounts: ProviderAccount[] | undefined,
+  auth: ProviderAuthStatus | undefined,
+  picked?: string,
+) => signedOutOn(THIS_MAC, provider, { accounts, auth }, picked);
 
 const account = (
   id: string,
@@ -53,5 +91,41 @@ describe("signedOutAccount", () => {
 
   it("goes by the provider's own probe until its accounts are listed", () => {
     expect(signedOutAccount("claude", undefined, "signed_out")).toEqual({ label: "Claude Code" });
+  });
+
+  it("goes by a paired host's own answer, never by this Mac's logins", () => {
+    const signedOutHere = {
+      accounts: [account("default", "signed_out", true)],
+      auth: "signed_out" as const,
+    };
+    const signedInHere = {
+      accounts: [account("default", "signed_in", true)],
+      auth: "signed_in" as const,
+    };
+    // Signed out here, signed in there: no warning about the host.
+    expect(signedOutOn(studio("signed_in"), "claude", signedOutHere)).toBeNull();
+    // Signed in here, signed out there: the host's login is the one owed.
+    expect(signedOutOn(studio("signed_out"), "claude", signedInHere)).toEqual({
+      label: "Claude Code",
+    });
+  });
+
+  it("reads a paired host that said nothing as not known", () => {
+    const signedOutHere = {
+      accounts: [account("default", "signed_out", true)],
+      auth: "signed_out" as const,
+    };
+    expect(signedOutOn(studio(), "claude", signedOutHere)).toBeNull();
+    expect(signedOutOn(studio("unknown"), "claude", signedOutHere)).toBeNull();
+    expect(signedOutOn(studio(null), "claude", signedOutHere)).toBeNull();
+    // A provider the host did not list.
+    expect(signedOutOn(studio("signed_out"), "codex", signedOutHere)).toBeNull();
+  });
+
+  it("names no account of this Mac's for a paired host", () => {
+    const local = { accounts: [account("work", "signed_out", true)], auth: undefined };
+    expect(signedOutOn(studio("signed_out"), "claude", local, "work")).toEqual({
+      label: "Claude Code",
+    });
   });
 });
