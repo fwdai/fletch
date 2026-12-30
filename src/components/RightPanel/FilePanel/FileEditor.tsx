@@ -53,14 +53,19 @@ export function FileEditor({
 }: FileEditorProps) {
   const { api, hostId } = useEngine();
   const originalText = file.text;
+  // Whether the file is on disk. One that is not is still shown — a deleted
+  // file as the text it held — so the text on screen is not then what disk
+  // holds, and nothing may conclude from the two matching that it is.
+  const onDiskAtLoad = !(file.missing ?? file.status === "D");
   // Edits an earlier editor over this file could not save (the file had
   // changed under them) and left for this one. They are the buffer, and the
-  // conflict stands until the user picks a side. Kept edits that match what
-  // the file now holds have nothing left to settle.
+  // conflict stands until the user picks a side. Kept edits that are exactly
+  // what the file now holds on disk have nothing left to settle.
   const draftKey = editorDraftKey(hostId, agent.id, path);
   const [kept] = useState(() => {
     const draft = useAppStore.getState().editorDrafts[draftKey];
-    return draft !== undefined && draft !== originalText ? draft : undefined;
+    const settled = onDiskAtLoad && draft === originalText;
+    return draft !== undefined && !settled ? draft : undefined;
   });
   const [value, setValue] = useState(kept ?? originalText);
   // Files auto-save a short beat after you stop typing — no Save button. This
@@ -169,10 +174,13 @@ export function FileEditor({
   // file shown from its deleted contents), then whatever it last wrote. Every
   // guarded write names this as what it expects to replace.
   const diskRef = useRef<ExpectedOnDisk>(
-    (file.missing ?? file.status === "D")
-      ? { kind: "missing" }
-      : { kind: "text", text: originalText },
+    onDiskAtLoad ? { kind: "text", text: originalText } : { kind: "missing" },
   );
+  /** Whether disk, as last seen, already holds exactly `text`. Not the same
+   *  question as "is the buffer unedited" (`savedRef`): an unedited buffer
+   *  over a deleted file shows text that disk does not hold. */
+  const isOnDisk = (text: string) =>
+    diskRef.current.kind === "text" && diskRef.current.text === text;
 
   const cancelTimer = () => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -268,7 +276,9 @@ export function FileEditor({
     return () => {
       cancelTimer();
       if (discardedRef.current) return;
-      if (queuedRef.current === 0 && valueRef.current === savedRef.current) return;
+      // Nothing in flight, no conflict standing and nothing unsaved: done.
+      const unedited = valueRef.current === savedRef.current;
+      if (queuedRef.current === 0 && !conflictRef.current && unedited) return;
       // The component is unmounting, so local state is gone — surface a final
       // save that failed, or could not be made without undoing a change,
       // through the global banner instead of losing it silently. `getState()`
@@ -284,8 +294,15 @@ export function FileEditor({
       };
       void enqueue(async () => {
         const text = valueRef.current;
+        // A conflict still standing: what is kept is the buffer as it is now,
+        // replacing whatever was kept before — or nothing at all, when the
+        // buffer has come to be exactly what disk holds.
+        if (conflictRef.current) {
+          if (isOnDisk(text)) useAppStore.getState().dropEditorDraft(draftKey);
+          else keep(text);
+          return;
+        }
         if (text === savedRef.current) return;
-        if (conflictRef.current) return keep(text);
         try {
           if (!(await writeGuarded(text))) keep(text);
         } catch (e) {

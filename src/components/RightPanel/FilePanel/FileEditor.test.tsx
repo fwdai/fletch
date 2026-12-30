@@ -477,6 +477,33 @@ describe("FileEditor · edits it could not save are kept for the next opening", 
     expect(useAppStore.getState().lastError).toBeNull();
   });
 
+  it("keeps the buffer as it is at each closing, not as it first was", async () => {
+    await closeOnConflict();
+    const again = open();
+    type("one\nmine, reworked\n");
+    again.unmount();
+    await pass();
+    expect(draft()).toBe("one\nmine, reworked\n");
+
+    open();
+    expect(box().value).toBe("one\nmine, reworked\n");
+  });
+
+  it("keeps nothing once the buffer is changed back to what the file holds", async () => {
+    await closeOnConflict();
+    const again = open();
+    type("theirs\n");
+    again.unmount();
+    await pass();
+    expect(draft()).toBeUndefined();
+
+    // The older kept text does not come back.
+    open();
+    expect(box().value).toBe("theirs\n");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(writeCheckoutFile).toHaveBeenCalledTimes(1);
+  });
+
   it("has nothing to settle when the file now holds the same text", async () => {
     await closeOnConflict();
     disk = "one\nmine\n";
@@ -708,5 +735,62 @@ describe("FileViewer · kept edits stay reachable", () => {
     view();
     await pass();
     expect(screen.getByText("This is a binary file.")).toBeTruthy();
+  });
+});
+
+describe("FileEditor · kept edits over a file that is not on disk", () => {
+  const key = editorDraftKey(LOCAL_ENVIRONMENT_ID, "a1", "a.ts");
+  const draft = () => useAppStore.getState().editorDrafts[key];
+  /** The file as shown once deleted: the text it held, and no file on disk. */
+  const deleted = () => contents("one\n", { status: "D", missing: true });
+
+  it("keeps the choice though the kept text is the text the deleted file is shown as", async () => {
+    disk = null;
+    useAppStore.getState().keepEditorDraft(key, "one\n");
+    open(deleted());
+    await pass();
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(draft()).toBe("one\n");
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    await pass();
+    expect(disk).toBe("one\n");
+    expect(draft()).toBeUndefined();
+  });
+
+  it("keeps a buffer restored to that text when the conflicted editor closes", async () => {
+    // Shown as deleted; typing finds the file has come back as something else.
+    disk = null;
+    const { unmount } = open(deleted());
+    disk = "theirs\n";
+    type("one\nmine\n");
+    await pass(600);
+    expect(screen.getByRole("alert")).toBeTruthy();
+
+    // Back to the text it was shown as, which disk does not hold.
+    type("one\n");
+    unmount();
+    await pass();
+    expect(draft()).toBe("one\n");
+    expect(disk).toBe("theirs\n");
+  });
+
+  it("still settles kept text that an existing file already holds", async () => {
+    disk = "one\n";
+    useAppStore.getState().keepEditorDraft(key, "one\n");
+    open();
+    await pass();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(draft()).toBeUndefined();
+  });
+
+  it("writes nothing and keeps nothing when an untouched deleted file is closed", async () => {
+    disk = null;
+    const { unmount } = open(deleted());
+    unmount();
+    await pass();
+    expect(writeCheckoutFile).not.toHaveBeenCalled();
+    expect(disk).toBeNull();
+    expect(draft()).toBeUndefined();
   });
 });
