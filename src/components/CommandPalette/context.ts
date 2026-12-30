@@ -90,7 +90,7 @@ export function byAttention(
   hosts: readonly PaletteHost[],
 ): { host: PaletteHost; agent: AgentRecord }[] {
   const rank = ({ host, agent: a }: { host: PaletteHost; agent: AgentRecord }) => {
-    const status = agentDotStatus(a.status, host.s.pendingToolUse[a.id]);
+    const status = agentDotStatus(a, host.s.pendingToolUse[a.id]);
     return status === "waiting" ? 0 : status === "running" ? 1 : status === "error" ? 2 : 3;
   };
   return hosts

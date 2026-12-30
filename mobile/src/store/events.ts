@@ -185,6 +185,9 @@ export function registerRemoteEvents(
               ...a,
               status: e.status,
               last_error: e.last_error ?? undefined,
+              // As on the desktop: a status re-announced without its error
+              // keeps the kind it had; any other status has none.
+              error_kind: e.status === "error" ? (e.error_kind ?? a.error_kind) : null,
             }))
           : ws,
         // A planning chat's record is not in the snapshot, so it is patched in

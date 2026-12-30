@@ -1,5 +1,6 @@
 import type { AgentRecord } from "@desktop/api/types/agent";
 import { Icon } from "@desktop/components/Icon";
+import { needsSignIn, SIGN_IN_TO_CONTINUE } from "@desktop/helpers/signIn";
 import { agentTitle } from "@desktop/util/agentTitle";
 import type { MouseEvent } from "react";
 import { isAgentBusy, STATUS_LABEL } from "../../lib/agents";
@@ -68,10 +69,16 @@ export function AgentRow({
   // drops to the second line, with the host when one is named. An error keeps
   // its message there too, last, as the part that can run long.
   const title = agentTitle(agent);
+  // Waiting for its user to sign in, which is no failure (`needsSignIn`).
+  const signIn = needsSignIn(agent);
   const sub = [
     agent.name,
     host,
-    agent.status === "error" ? (agent.last_error ?? "Run paused") : null,
+    signIn
+      ? SIGN_IN_TO_CONTINUE
+      : agent.status === "error"
+        ? (agent.last_error ?? "Run paused")
+        : null,
   ]
     .filter((part) => part != null)
     .join(" · ");
@@ -79,7 +86,7 @@ export function AgentRow({
   return (
     <button type="button" className="ag" onClick={onClick}>
       <span className="st">
-        <StatusDot status={working && !busy ? "running" : agent.status} />
+        <StatusDot status={signIn ? "waiting" : working && !busy ? "running" : agent.status} />
       </span>
       <div className="main">
         <div className="name">

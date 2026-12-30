@@ -845,6 +845,22 @@ impl Supervisor {
         LoginVerdict::Retrying
     }
 
+    /// The agent's login went while its process was up between turns, and a
+    /// hand-off was refused for it (`owed`). The process is retired and the
+    /// agent waits for the sign-in exactly as one whose launch was refused
+    /// does: no process, the sign-in owed, its message held. There is one
+    /// such state, so one way back from it, a launch: the sign-in's
+    /// (`Supervisor::sign_in_ended`), Try again's, or the next message's.
+    pub(super) fn rest_for_sign_in(&self, ctx: &Arc<EngineCtx>, agent_id: &str, owed: &Error) {
+        self.bump_generation(agent_id);
+        let agent = self.agents.lock().remove(agent_id);
+        self.activities.lock().remove(agent_id);
+        if let Some(agent) = agent {
+            let _ = agent.shutdown();
+        }
+        self.set_status(ctx, agent_id, AgentStatus::Error, Some(owed.to_string()));
+    }
+
     /// Surface a login that failed its retry, once the turn has closed: a
     /// sign-in owed, with the process left up on its dead token for the
     /// sign-in to relaunch. `refused` is the turn that login gave up on. It

@@ -686,6 +686,12 @@ async fn deliver_as_turn(
         // Nothing was handed over, so nothing ran: back to rest without the
         // turn-end side effects, for the caller's re-queue to retry against.
         sup.revert_turn_start(ctx, agent_id, &msg.turn_id, resting);
+        // A hand-off refused for want of a login (codex writes its credential
+        // ahead of every turn) is no passing failure: the agent waits for
+        // the sign-in, with the message the caller holds.
+        if e.owes_sign_in() {
+            sup.rest_for_sign_in(ctx, agent_id, &e);
+        }
         return Err(e);
     }
     sup.remember_turn(agent_id, msg);

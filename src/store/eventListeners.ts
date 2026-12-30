@@ -9,7 +9,7 @@
 import { getAdapter, type RawEvent } from "@/adapters";
 import { isTaskEvent } from "@/adapters/shared/backgroundTasks";
 import { hasUsage, usageFromRecords } from "@/adapters/usage";
-import { type Api, type Events, SIGN_IN_ERROR } from "@/api";
+import type { Api, Events } from "@/api";
 import type { Engine } from "@/api/engine";
 import type { UnlistenFn } from "@/api/transport";
 import { isCommitAction } from "@/components/RightPanel/primaryActions";
@@ -35,6 +35,7 @@ import {
   reduceRecords,
   settleLiveUsage,
 } from "@/helpers";
+import { needsSignIn } from "@/helpers/signIn";
 import { pushShellOutput } from "@/pty/buffers";
 import { decodeBase64 } from "@/pty/decode";
 import { getOrCreateAccount, toProfile } from "@/storage/accounts";
@@ -101,11 +102,17 @@ const signalAway = (
 
 // Errors always signal, like needed input — but once per failure (see
 // `erroredAgents`), however many ways the failure reports itself.
-const signalError = (hostId: EnvironmentId, get: AppGet, agentId: string, title: string) => {
+const signalError = (
+  hostId: EnvironmentId,
+  get: AppGet,
+  agentId: string,
+  title: string,
+  sound: SoundKind = "error",
+) => {
   const errored = erroredAgents(hostId);
   if (errored.has(agentId)) return;
   errored.add(agentId);
-  signalAway(hostId, get, agentId, title, "error");
+  signalAway(hostId, get, agentId, title, sound);
 };
 
 // Patch a single agent's record wherever the store holds it and commit it —
@@ -541,16 +548,17 @@ export const registerEventListeners = async (engine: Engine, set: AppSet, get: A
       // attempt re-arms the error signal too.
       if (e.status === "running" || e.status === "spawning")
         erroredAgents(hostId).delete(e.agent_id);
-      // A crash or failed spawn. A user stop is `stopped`, never `error`.
-      if (e.status === "error") signalError(hostId, get, e.agent_id, "Agent error");
+      // A crash or failed spawn. A user stop is `stopped`, never `error`. An
+      // agent that needs a sign-in asks for its user, as a question does.
+      if (needsSignIn(e)) {
+        signalError(hostId, get, e.agent_id, "Sign in to continue", "alert");
+      } else if (e.status === "error") {
+        signalError(hostId, get, e.agent_id, "Agent error");
+      }
       // This Mac just found an account without a usable login: every surface
       // that lists its accounts (the composer's warning, the pickers) says so
       // now. A paired host's failure says nothing about this Mac's logins.
-      if (
-        hostId === LOCAL_ENVIRONMENT_ID &&
-        e.status === "error" &&
-        e.error_kind === SIGN_IN_ERROR
-      ) {
+      if (hostId === LOCAL_ENVIRONMENT_ID && needsSignIn(e)) {
         void get().refreshProviderAuth();
       }
       // The process is gone, and its sub-agents with it: whatever tasks we held

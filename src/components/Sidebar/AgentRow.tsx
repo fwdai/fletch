@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/Badge";
 import { providerChip, providerLabel } from "@/data/providers";
 import { spawnStageLabel } from "@/data/spawnStage";
 import { isAgentBusy } from "@/helpers";
+import { needsSignIn, SIGN_IN_TO_CONTINUE } from "@/helpers/signIn";
 import type { DraftAgent } from "@/store";
 import { useAppStore } from "@/store";
 import { formatAge, formatElapsed } from "@/util/format";
@@ -141,6 +142,10 @@ function RealRow({ agent, active, onClick }: RealRowProps) {
   // separate signal is what distinguishes "the ball's in your court" from
   // "still thinking". Mirrors ChatView's `awaitingInput`.
   const awaiting = working && !!pending && Object.keys(pending).length > 0;
+  // Its session expired and only its user can sign in again: the ball is in
+  // their court here too, and nothing failed.
+  const signIn = needsSignIn(agent);
+  const failed = agent.status === "error" && !signIn;
 
   const catalog = useAppStore((s) => s.modelCatalog);
   // Both gauges resolve the window the same way — provider-reported, else the
@@ -177,11 +182,13 @@ function RealRow({ agent, active, onClick }: RealRowProps) {
     ? "wait"
     : working
       ? "run"
-      : agent.status === "error"
-        ? "err"
-        : allMerged
-          ? "merged"
-          : "idle";
+      : signIn
+        ? "wait"
+        : failed
+          ? "err"
+          : allMerged
+            ? "merged"
+            : "idle";
 
   const hasChanges = !!shortstats && (shortstats.additions > 0 || shortstats.deletions > 0);
 
@@ -229,8 +236,16 @@ function RealRow({ agent, active, onClick }: RealRowProps) {
             </span>
           )}
           <span className="ag-slot iflex-center">
-            <span className={`ag-meta ${agent.status === "error" ? "wide" : ""}`}>
-              {awaiting ? (
+            <span className={`ag-meta ${failed ? "wide" : ""}`}>
+              {signIn ? (
+                <span
+                  className="ag-waiting tip"
+                  data-tip={SIGN_IN_TO_CONTINUE}
+                  aria-label={SIGN_IN_TO_CONTINUE}
+                >
+                  <Icon name="hand" size={12} />
+                </span>
+              ) : awaiting ? (
                 <span
                   className="ag-waiting tip"
                   data-tip="Waiting for user input"
@@ -258,7 +273,7 @@ function RealRow({ agent, active, onClick }: RealRowProps) {
                   aria-label="New results to review"
                 />
               )}
-              {agent.status === "error" && <Badge variant="err">error</Badge>}
+              {failed && <Badge variant="err">error</Badge>}
             </span>
             <span className="ag-actions">
               {stoppable && !awaiting && (

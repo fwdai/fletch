@@ -25,7 +25,7 @@ import type { PaletteItem } from "./types";
  *  agent's host on screen and selects it there. */
 function agentRow(ctx: PaletteContext, host: PaletteHost, a: AgentRecord): PaletteItem {
   const { s } = host;
-  const status = agentDotStatus(a.status, s.pendingToolUse[a.id]);
+  const status = agentDotStatus(a, s.pendingToolUse[a.id]);
   const repo = a.repos[0]?.repo_path;
   const branch = a.repos[0]?.branch;
   return {

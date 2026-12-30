@@ -1,5 +1,6 @@
 import type { AgentRecord } from "@desktop/api/types/agent";
 import { endsInSteps } from "@desktop/components/Workspace/messages/rows";
+import { needsSignIn } from "@desktop/helpers/signIn";
 import { type MutableRefObject, useEffect, useMemo } from "react";
 import { type ChatItem, getAdapter } from "../../adapters";
 import { isAgentBusy, providerLabel } from "../../lib/agents";
@@ -8,7 +9,7 @@ import { ignore } from "../../lib/ignore";
 import { tasksByToolUse } from "../../lib/thread";
 import { useStickyScroll } from "../../lib/useStickyScroll";
 import { useHostNav, useHostStore } from "../../store";
-import { ApprovalCard, ErrorCard, PublishApprovalCard } from "./ApprovalCard";
+import { ApprovalCard, ErrorCard, PublishApprovalCard, SignInCard } from "./ApprovalCard";
 import { LoadOlder } from "./LoadOlder";
 import { LogPlaceholder } from "./LogState";
 import { ProposalCard } from "./ProposalCard";
@@ -124,8 +125,12 @@ export function ChatTab({
           <PublishApprovalCard key={request.id} request={request} />
         ))}
         {planning && proposals?.map((item) => <ProposalCard key={item.id} item={item} />)}
-        {agent.status === "error" && (
-          <ErrorCard agentId={agent.id} message={agent.last_error ?? null} />
+        {needsSignIn(agent) ? (
+          <SignInCard agent={agent} />
+        ) : (
+          agent.status === "error" && (
+            <ErrorCard agentId={agent.id} message={agent.last_error ?? null} />
+          )
         )}
         {/* A run of steps carries its own live line; this stands in only
             before the first step of the turn, or after prose. */}

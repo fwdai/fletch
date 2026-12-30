@@ -1649,6 +1649,69 @@ fn a_sign_in_delivers_what_a_provider_without_accounts_held() {
     });
 }
 
+/// A codex session whose login goes between two turns: codex's credential
+/// step ahead of the turn refuses the hand-off. The agent then waits for the
+/// sign-in exactly as one whose launch was refused does (the same state, so
+/// the same prompt to its user): no process, the message held. The sign-in
+/// launches it and delivers the message, once.
+#[test]
+fn a_login_gone_between_turns_waits_for_the_sign_in_and_carries_on() {
+    in_root(|root| async move {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.join("codex").join("work")).unwrap();
+        let (sup, ctx, _db, relaunched) = launchable(td.path(), "codex").await;
+        // The session's runner, up since its launch, on a login that goes
+        // after its first turn.
+        let log = td.path().join("turns.log");
+        let signed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let login = signed_out.clone();
+        let runner = Agent::per_turn_process(
+            &log,
+            td.path(),
+            Arc::new(
+                move || match login.load(std::sync::atomic::Ordering::SeqCst) {
+                    true => Err(Error::SignInOwed("codex is signed out".into())),
+                    false => Ok(()),
+                },
+            ),
+        );
+        sup.agents.lock().insert(AGENT.into(), Arc::new(runner));
+        sup.statuses.lock().insert(AGENT.into(), AgentStatus::Idle);
+        let send = |turn_id: &'static str, text: &'static str| {
+            sup.clone()
+                .send_user_message(&ctx, AGENT, turn_id, text, &[])
+        };
+
+        assert!(!send("t-1", "the first turn").await.unwrap(), "delivered");
+        assert_eq!(handed(&log, "the first turn", 1).await, 1);
+        crate::supervisor::transition_active(&sup, &ctx, AGENT, AgentStatus::Idle);
+
+        signed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(send("t-2", HELD).await.unwrap(), "held");
+        // The send asks for a launch too, which the login gate refuses.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        wait_for_status(&sup, AgentStatus::Error).await;
+
+        let record = sup.agent_record(AGENT).unwrap();
+        assert_eq!(record.error_kind.as_deref(), Some("auth"), "{record:?}");
+        assert!(sup.agents.lock().is_empty(), "the runner is retired");
+        assert_eq!(sup.message_queue.lock().turn_ids(AGENT), ["t-2"]);
+        assert_eq!(pending(&sup), ["t-2"]);
+        assert!(!held_was_handed(&log) && !held_was_handed(&relaunched));
+
+        sign_in(&root, "codex", "work");
+        let resumed = sup.sign_in_ended(&ctx, "codex", Some("work"), true).await;
+
+        assert_eq!(resumed.unwrap(), 1);
+        assert_eq!(handed(&relaunched, HELD, 1).await, 1);
+        assert_eq!(sup.workspace.agent(AGENT).unwrap().last_error, None);
+        assert_eq!(sup.status_of(AGENT), Some(AgentStatus::Running));
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert_eq!(handed(&relaunched, HELD, 1).await, 1, "and only once");
+        assert!(!held_was_handed(&log));
+    });
+}
+
 /// A sign-in ends the failure of every workspace that rested on that
 /// account's login, and of no other: not one that crashed, not one whose
 /// failure only reads like a login's, not one on another account.

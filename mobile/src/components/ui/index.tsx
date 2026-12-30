@@ -333,7 +333,7 @@ export function Toggle({
   );
 }
 
-export function StatusDot({ status }: { status: AgentStatus }) {
+export function StatusDot({ status }: { status: AgentStatus | "waiting" }) {
   return <span className={`dot ${status}`} />;
 }
 

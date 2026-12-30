@@ -1,4 +1,5 @@
 import { Icon } from "@desktop/components/Icon";
+import { needsSignIn, SIGN_IN_TO_CONTINUE } from "@desktop/helpers/signIn";
 import { agentTitle } from "@desktop/util/agentTitle";
 import { useEffect, useRef, useState } from "react";
 import { Nav, ProviderMark, Segmented } from "../../components/ui";
@@ -61,6 +62,14 @@ function Subtitle({ agentId }: { agentId: string }) {
         <span className={`dot ${agent.status}`} style={{ width: 6, height: 6 }} />
         {STATUS_LABEL[agent.status]}
         {startedAt ? ` · ${fmtElapsed(elapsed)}` : ""}
+      </>
+    );
+  }
+  if (needsSignIn(agent)) {
+    return (
+      <>
+        <span className="dot waiting" style={{ width: 6, height: 6 }} />
+        {SIGN_IN_TO_CONTINUE}
       </>
     );
   }

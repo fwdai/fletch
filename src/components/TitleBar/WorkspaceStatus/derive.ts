@@ -1,4 +1,5 @@
-import type { AgentStatus } from "@/api";
+import type { AgentRecord, AgentStatus } from "@/api";
+import { needsSignIn } from "@/helpers/signIn";
 
 /** The four glanceable states an agent's status collapses to (the status dot,
  *  the capsule's shimmer, the palette's label). Distinct from AgentStatus:
@@ -25,11 +26,14 @@ export function dotStatus(status: AgentStatus, awaiting: boolean): DotStatus {
 
 /** [`dotStatus`] fed straight from store state: `pending` is the agent's
  *  `pendingToolUse` entry, and a question only counts as awaiting while the
- *  agent is actually working. */
+ *  agent is actually working. An agent that needs a sign-in is waiting on
+ *  its user too, not failed (`needsSignIn`). */
 export function agentDotStatus(
-  status: AgentStatus,
+  agent: Pick<AgentRecord, "status" | "error_kind">,
   pending: Record<string, string> | undefined,
 ): DotStatus {
+  const { status } = agent;
   const working = status === "running" || status === "spawning";
-  return dotStatus(status, working && Object.keys(pending ?? {}).length > 0);
+  const asked = working && Object.keys(pending ?? {}).length > 0;
+  return dotStatus(status, asked || needsSignIn(agent));
 }
