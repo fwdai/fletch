@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AgentRecord, PrComments, ReviewPhase, TrackedRepo } from "@/api";
-import { presetReviewAllChanges } from "@/components/RightPanel/Code/prefs";
 import { isCommitAction } from "@/components/RightPanel/primaryActions";
 import { providerLabel } from "@/data/providers";
 import { delegationLabel } from "@/delegation";
@@ -13,6 +12,7 @@ import { ActionBar } from "./ActionBar";
 import { AutopilotHistory } from "./Autopilot";
 import { CommitComposer, CommitStatus } from "./CommitComposer";
 import { BlockedConfigCard } from "./cards";
+import { DockBar } from "./DockBar";
 import { reviewInFlight } from "./footerModel";
 import { useCommitDraft } from "./hooks/useCommitDraft";
 import { useFooterModel } from "./hooks/useFooterModel";
@@ -22,7 +22,7 @@ import { usePrOrigin } from "./hooks/usePrOrigin";
 import { useTransientFeedback } from "./hooks/useTransientFeedback";
 import type { LadderBodies, ReviewBodies } from "./Ladder";
 import { LaneBody } from "./LaneBody";
-import { buildLadder } from "./ladderModel";
+import { buildLadder, dockRow, type LadderRow } from "./ladderModel";
 import type { Lane } from "./laneModel";
 import { WorktreesNote } from "./WorktreesNote";
 
@@ -46,6 +46,17 @@ function localThreads(comments: PrComments | null): PrComments | null {
   return local.length > 0 ? { unresolved: local } : null;
 }
 
+/** What the folded panel says while git is paused over the checkout's config:
+ *  the card that explains it is in the body, one click away. */
+const PAUSED_ROW: LadderRow = {
+  key: "changes",
+  title: "Git",
+  summary: "paused in this checkout",
+  mark: "attention",
+  tone: "att",
+  current: true,
+};
+
 /** The git panel: lanes (header) · ladder (body) · action bar (footer). The
  *  lanes span the workspace (`GitPanel` builds them); the ladder and the footer
  *  describe and act on the checkout the viewed lane belongs to — `repo` and
@@ -66,18 +77,35 @@ export function GitRepoSection({
   repo,
   subdir,
   viewed,
+  target,
+  open,
+  statusOnly,
+  onOpen,
+  onReviewInCode,
 }: {
   agent: AgentRecord;
   repo: TrackedRepo | undefined;
   subdir?: string;
   /** The lane the ladder describes, from this checkout. */
   viewed: Lane | null;
+  /** The viewed lane's name (`laneName`) when the workspace has several, for
+   *  the folded panel to say; undefined with one lane. */
+  target?: string;
+  /** Unfolded: the body shows. Folded, one line stands for it (`DockBar`)
+   *  above the footer, which is there either way. */
+  open: boolean;
+  /** Folded, the footer steps aside too: its actions wait for the panel to
+   *  be unfolded. */
+  statusOnly: boolean;
+  onOpen: () => void;
+  /** Show every change since the fork in the code view. */
+  onReviewInCode: () => void;
 }) {
   const { gitState, prState, checks, comments, mergeState, fetchGitState, fetchPrState } =
     useGitPanelData(agent.id, repo, subdir);
 
   const key = checkoutKey(agent.id, subdir);
-  const { busy, runBusy, notice, showNotice } = useTransientFeedback(key);
+  const { busy, writing, runBusy, notice, showNotice } = useTransientFeedback(key);
   // Something to commit: uncommitted files, none of them conflicted (a
   // conflict is the agent's to reconcile first, not a message to write).
   const committable =
@@ -172,6 +200,7 @@ export function GitRepoSection({
     customActive,
     delegationActive: delegation != null,
     busy: busy != null,
+    writing,
     reviewActive: reviewInFlight(review),
     agentWorking: agent.status === "running" || agent.status === "spawning",
     githubConnected,
@@ -313,16 +342,8 @@ export function GitRepoSection({
   const repoDir = agent.repos.length > 1 ? repo?.subdir : undefined;
 
   // The Changes row's way to the work the uncommitted list can't show: the
-  // Code panel, opened on Changes in the All scope.
-  const codeTab = useAppStore((s) => s.features.code);
-  const setRightPanelTab = useAppStore((s) => s.setRightPanelTab);
-  const reviewInCode =
-    actsOnTree && codeTab
-      ? () => {
-          presetReviewAllChanges();
-          setRightPanelTab(agent.id, "code");
-        }
-      : null;
+  // code view, on Changes in the All scope.
+  const reviewInCode = actsOnTree ? onReviewInCode : null;
 
   // The commit composer yields while the agent holds a delegation, and only
   // belongs to the lane whose tree it commits.
@@ -335,10 +356,20 @@ export function GitRepoSection({
 
   return (
     <>
-      <WorktreesNote worktrees={gitState?.worktrees} />
+      {open ? (
+        <WorktreesNote worktrees={gitState?.worktrees} />
+      ) : (
+        <DockBar
+          row={blocked ? PAUSED_ROW : dockRow(rows)}
+          target={target}
+          actionsInside={statusOnly}
+          onOpen={onOpen}
+        />
+      )}
 
-      {/* ── scrollable body: the lane's way to landing ── */}
-      <div className={`git-body ${busy ? "busy" : ""}`}>
+      {/* ── scrollable body: the lane's way to landing. Hidden rather than
+             unmounted while folded, so the rows a user opened stay open ── */}
+      <div className={`git-body ${busy ? "busy" : ""}`} hidden={!open}>
         {blockedConfig ? (
           <BlockedConfigCard
             keys={blockedConfig}
@@ -352,6 +383,7 @@ export function GitRepoSection({
                 key={viewed.id}
                 agentId={agent.id}
                 repoDir={repoDir}
+                active={open}
                 rows={rows}
                 bodies={{
                   files: onTree ? (gitState?.files ?? []) : [],
@@ -381,7 +413,7 @@ export function GitRepoSection({
 
       {/* ── pinned footer: one row of status + action, with the commit
              message field unfolding above it only when the user opts in ── */}
-      <div className="git-foot" hidden={blocked}>
+      <div className="git-foot" hidden={blocked || (!open && statusOnly)}>
         {showCommit && (
           <CommitComposer
             writing={override}

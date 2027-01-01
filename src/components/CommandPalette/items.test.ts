@@ -83,7 +83,6 @@ function state(over: Partial<AppState> = {}): AppState {
     },
     activeEnvironmentId: LOCAL_ENVIRONMENT_ID,
     features: {
-      git: true,
       code: true,
       run: false,
       terminal: false,

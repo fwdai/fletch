@@ -27,6 +27,9 @@ interface ChangedFileDiffProps {
   repoDir?: string;
   onSelect: (path: string) => void;
   onBack: () => void;
+  /** Off while the diff is mounted but not on screen: `[` and `]` are then
+   *  another view's. Defaults to on. */
+  active?: boolean;
   /** Open the file in the editor. */
   onEdit?: (path: string) => void;
   viewed?: { on: boolean; toggle: () => void };
@@ -43,6 +46,7 @@ export function ChangedFileDiff({
   repoDir,
   onSelect,
   onBack,
+  active = true,
   onEdit,
   viewed,
   live,
@@ -73,10 +77,14 @@ export function ChangedFileDiff({
     />
   );
 
-  useBareKeys({
-    ...(prev && { "[": () => onSelect(prev.path) }),
-    ...(next && { "]": () => onSelect(next.path) }),
-  });
+  useBareKeys(
+    active
+      ? {
+          ...(prev && { "[": () => onSelect(prev.path) }),
+          ...(next && { "]": () => onSelect(next.path) }),
+        }
+      : null,
+  );
 
   return (
     <>

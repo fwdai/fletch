@@ -34,6 +34,7 @@ const open: GateContext = {
   mergeAllowed: true,
   delegationActive: false,
   busy: false,
+  writing: false,
   reviewActive: false,
   agentWorking: false,
   treeDirty: false,
@@ -53,6 +54,12 @@ describe("gateAction", () => {
   it("lets the local reviewer start, stop and open while the agent works — the host queues it", () => {
     for (const key of ["review-start", "review-stop", "review-open", "review-setup"]) {
       expect(gateAction(key, { ...open, delegationActive: true, busy: true })).toBeNull();
+    }
+    // A start reads the tree, so it waits for the client's own writes to
+    // land. Nothing else here reads it.
+    expect(gateAction("review-start", { ...open, writing: true })).toMatchObject({ quiet: true });
+    for (const key of ["review-stop", "review-open", "view-pr", "focus-pr"]) {
+      expect(gateAction(key, { ...open, writing: true })).toBeNull();
     }
     // …but not on a host that has no reviewer to run.
     expect(reason("review-start", { hostRefusal: refusalOf(oldHost) })).toBe(

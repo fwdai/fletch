@@ -15,6 +15,7 @@ import { useAppStore } from "@/store";
 import { bytesToBase64 } from "@/util/base64";
 import { useHljsTheme } from "@/util/codeTheme";
 import { highlightToHtml } from "@/util/highlight";
+import { useCheckoutWrite } from "./useCheckoutWrite";
 import { ViewerHeader } from "./ViewerHeader";
 
 interface FileEditorProps {
@@ -29,6 +30,7 @@ interface FileEditorProps {
 
 export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: FileEditorProps) {
   const { api } = useEngine();
+  const tracked = useCheckoutWrite(agent.id);
   const originalText = file.text;
   const [value, setValue] = useState(originalText);
   // Files auto-save a short beat after you stop typing — no Save button. This
@@ -111,6 +113,10 @@ export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: F
     if (gutRef.current) gutRef.current.scrollTop = ta.scrollTop;
   };
 
+  // Every write is counted until it settles, so git actions on this
+  // workspace wait for it (`useCheckoutWrite`).
+  const write = (text: string) => tracked(api.writeCheckoutFile(agent.id, path, text));
+
   // Write the latest buffer to disk if it differs from what's there.
   const flush = async () => {
     if (timerRef.current) {
@@ -121,7 +127,7 @@ export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: F
     if (text === savedRef.current) return;
     setSaveState("saving");
     try {
-      await api.writeCheckoutFile(agent.id, path, text);
+      await write(text);
       savedRef.current = text;
       // Only settle to "saved" if no newer keystroke landed mid-write.
       setSaveState(valueRef.current === text ? "saved" : "saving");
@@ -156,12 +162,12 @@ export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: F
         // The component is unmounting, so local state is gone — surface a
         // failed final save through the global banner instead of losing it
         // silently. `getState()` avoids a stale closure in cleanup.
-        void api.writeCheckoutFile(agent.id, path, text).catch((e) => {
+        void tracked(api.writeCheckoutFile(agent.id, path, text)).catch((e) => {
           useAppStore.getState().setLastError(`Couldn't save ${path}: ${String(e)}`);
         });
       }
     };
-  }, [agent.id, path, api]);
+  }, [agent.id, path, api, tracked]);
 
   const revert = async () => {
     // Restore the agent's version on disk and in the editor.
@@ -171,7 +177,7 @@ export function FileEditor({ agent, path, name, dir, file, diffBase, onBack }: F
     }
     setSaveState("saving");
     try {
-      await api.writeCheckoutFile(agent.id, path, originalText);
+      await write(originalText);
       savedRef.current = originalText;
       setValue(originalText);
       setSaveState("idle");

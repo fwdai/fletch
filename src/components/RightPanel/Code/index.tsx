@@ -8,17 +8,39 @@
 // cross-link works: a diff's "Edit" button opens the file in Explore. The scope
 // switch (All / Uncommitted) sits beside the modes because both use it — the
 // Changes list and diffs, and the editor's gutter and Diff toggle.
+//
+// Under both sits git (<GitPanel>), folded to one line and the next action.
+// Unfolded (`gitOpen`) it takes the panel in place of the code.
+//
+// A file open in the editor and a git action are never on screen together:
+// the editor saves on its own schedule and does not know when the tree moves
+// under it. While one is open the folded panel shows its line alone, and
+// acting means unfolding, which closes the editor (saving it) first — as
+// going to the Git tab once did. Neither overtakes the other in time either:
+// an action waits for the writes made here to land (`useCheckoutWrite`); a
+// file folded back to mid-action opens once the action is over
+// (`useCheckoutFile`); and the explorer changes nothing while one runs
+// (`useCheckoutChange`).
 import { useEffect, useState } from "react";
 import type { AgentRecord, DiffBaseMode } from "@/api";
 import { Icon } from "@/components/Icon";
 import { FilePanel } from "@/components/RightPanel/FilePanel";
+import { GitPanel } from "@/components/RightPanel/GitPanel";
 import { isAgentBusy } from "@/helpers";
 import { useAppStore } from "@/store";
 import { Changes } from "./Changes";
 import { type CodeMode, loadBase, loadMode, saveBase, saveMode } from "./prefs";
-import { useAgentGit } from "./useAgentGit";
+import { useAgentGit, useChangedCount } from "./useAgentGit";
 
-export function CodePanel({ agent }: { agent: AgentRecord }) {
+export function CodePanel({
+  agent,
+  gitOpen,
+  onGitOpen,
+}: {
+  agent: AgentRecord;
+  gitOpen: boolean;
+  onGitOpen: (open: boolean) => void;
+}) {
   const [mode, setMode] = useState<CodeMode>(loadMode);
   const [diffBase, setDiffBase] = useState<DiffBaseMode>(loadBase);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -41,33 +63,48 @@ export function CodePanel({ agent }: { agent: AgentRecord }) {
 
   return (
     <div className="code-panel">
-      <div className="code-modes">
-        <ModeSwitch agent={agent} mode={mode} onChange={changeMode} />
-        <BaseSwitch value={diffBase} onChange={changeBase} />
-      </div>
-      <div className="code-panel-body">
-        {mode === "changes" ? (
-          <Changes
-            key={agent.id}
-            agent={agent}
-            selectedPath={selectedPath}
-            onSelect={setSelectedPath}
-            diffBase={diffBase}
-            onDiffBaseChange={changeBase}
-            onOpenInEditor={(p) => {
-              setSelectedPath(p);
-              changeMode("explore");
-            }}
-          />
-        ) : (
-          <FilePanel
-            agent={agent}
-            openPath={selectedPath}
-            onOpenPath={setSelectedPath}
-            diffBase={diffBase}
-          />
-        )}
-      </div>
+      {!gitOpen && (
+        <>
+          <div className="code-modes">
+            <ModeSwitch agent={agent} mode={mode} onChange={changeMode} />
+            <BaseSwitch value={diffBase} onChange={changeBase} />
+          </div>
+          <div className="code-panel-body">
+            {mode === "changes" ? (
+              <Changes
+                key={agent.id}
+                agent={agent}
+                selectedPath={selectedPath}
+                onSelect={setSelectedPath}
+                diffBase={diffBase}
+                onDiffBaseChange={changeBase}
+                onOpenInEditor={(p) => {
+                  setSelectedPath(p);
+                  changeMode("explore");
+                }}
+              />
+            ) : (
+              <FilePanel
+                agent={agent}
+                openPath={selectedPath}
+                onOpenPath={setSelectedPath}
+                diffBase={diffBase}
+              />
+            )}
+          </div>
+        </>
+      )}
+      <GitPanel
+        agent={agent}
+        open={gitOpen}
+        statusOnly={mode === "explore" && selectedPath != null}
+        onToggle={onGitOpen}
+        onReviewInCode={() => {
+          changeMode("changes");
+          changeBase("fork");
+          onGitOpen(false);
+        }}
+      />
     </div>
   );
 }
@@ -123,8 +160,7 @@ function ModeSwitch({
   // checkouts: work the Changes list shows. The fleet shortstats stand in
   // until the agent's own poll has answered.
   const git = useAgentGit(agent);
-  const shortDirty = useAppStore((s) => s.gitShortstats[agent.id]?.file_count ?? 0);
-  const dirty = git.files?.length ?? shortDirty;
+  const dirty = useChangedCount(agent);
   const hasChanges = dirty > 0 || git.ahead > 0;
   // Whether the agent is mid-turn — the dot is green & pulsing only then, and
   // goes grey when work stops so it never implies activity that isn't there.

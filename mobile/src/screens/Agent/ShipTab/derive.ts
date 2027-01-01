@@ -135,6 +135,8 @@ export function shipView(input: ShipInput): ShipView {
       mergeAllowed,
       delegationActive: delegation != null,
       busy: false,
+      // The phone writes no files of the checkout.
+      writing: false,
       // The phone offers no local review and doesn't track one. The host still
       // refuses a delegation while a review holds the checkout.
       reviewActive: false,

@@ -4,7 +4,7 @@ import type { AgentRecord, FileStatus, GitState } from "@/api";
 import { useAppStore } from "@/store";
 import { checkoutKey } from "@/store/git";
 import { act, renderHook } from "@/test/render";
-import { aggregateGit, type CheckoutGit, useAgentGit } from "./useAgentGit";
+import { aggregateGit, type CheckoutGit, countChanged, useAgentGit } from "./useAgentGit";
 
 const file = (path: string): FileStatus => ({
   path,
@@ -128,5 +128,23 @@ describe("useAgentGit", () => {
     act(() => useAppStore.setState((s) => ({ rightCollapsed: !s.rightCollapsed })));
     expect(result.current).toBe(before.answer);
     expect(renders.count).toBe(before.renders);
+  });
+});
+
+describe("countChanged", () => {
+  it("is the length of the aggregated list, whatever the checkouts hold", () => {
+    const cases: CheckoutGit[][] = [
+      [checkout("app")],
+      [checkout("app", { state: state(0, "a.ts", "b.ts") })],
+      [checkout("web", { state: state(0) }), checkout("api", { state: state(1, "x.rs", "y.rs") })],
+      [checkout("web", { state: state(0, "a.ts") }), checkout("api")],
+      [
+        checkout("web", { state: state(0, "a.ts") }),
+        checkout("api", { state: state(0, "stale.rs"), blocked: ["core.fsmonitor"] }),
+      ],
+    ];
+    for (const checkouts of cases) {
+      expect(countChanged(checkouts)).toBe(aggregateGit(checkouts).files?.length ?? null);
+    }
   });
 });

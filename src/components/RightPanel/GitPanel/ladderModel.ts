@@ -452,3 +452,17 @@ function reviewRow(input: LadderInput, gate: MergeGate | null, current: boolean)
     ? row("review", { summary: "no open threads", mark: "done", current: false })
     : idle("review", "no open threads");
 }
+
+/** The one row that stands for the whole ladder while it is folded away: the
+ *  next step's row, else the first that wants attention, else one in motion,
+ *  else the furthest stage reached, else the first. Null with no rows. */
+export function dockRow(rows: LadderRow[]): LadderRow | null {
+  return (
+    rows.find((r) => r.current) ??
+    rows.find((r) => r.mark === "attention") ??
+    rows.find((r) => r.mark === "running") ??
+    [...rows].reverse().find((r) => r.mark === "done") ??
+    rows[0] ??
+    null
+  );
+}

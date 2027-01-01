@@ -77,3 +77,36 @@ export function useAgentGit(agent: AgentRecord): AgentGit {
     [agent.repos, states, blocked],
   );
 }
+
+/** The agent's checkouts as the store holds them, for a selector to read. */
+function checkoutsIn(
+  s: { gitStates: Record<string, GitState>; gitBlocked: Record<string, string[]> },
+  agent: AgentRecord,
+): CheckoutGit[] {
+  return agent.repos.map((repo, i) => {
+    const key = checkoutKey(agent.id, i === 0 ? undefined : repo.subdir);
+    return { subdir: repo.subdir, state: s.gitStates[key], blocked: s.gitBlocked[key] };
+  });
+}
+
+/** How many files have uncommitted changes across the checkouts — the length
+ *  of `aggregateGit`'s list without building it; null until every checkout
+ *  has answered. */
+export function countChanged(checkouts: CheckoutGit[]): number | null {
+  if (!checkouts.every((c) => c.state !== undefined || c.blocked !== undefined)) return null;
+  return checkouts.reduce(
+    (n, c) => n + (c.blocked === undefined ? (c.state?.files.length ?? 0) : 0),
+    0,
+  );
+}
+
+/** How many files the agent has uncommitted changes in, across its checkouts:
+ *  the number the Code tab and its Changes switch both show. Before the first
+ *  full read answers it is the fleet poll's count, which covers the primary
+ *  checkout alone. A number straight from the selector, so a poll that
+ *  changes nothing re-renders nobody. */
+export function useChangedCount(agent: AgentRecord): number {
+  return useAppStore(
+    (s) => countChanged(checkoutsIn(s, agent)) ?? s.gitShortstats[agent.id]?.file_count ?? 0,
+  );
+}

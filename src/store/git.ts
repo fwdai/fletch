@@ -86,6 +86,16 @@ export interface GitSlice {
   /** The Git panel's transient confirmation per checkout ("Pushed to origin"),
    *  keyed like `gitBusy`, self-expiring like `delegationNotices`. */
   gitNotices: Record<string, string>;
+  /** The Code panel's own writes to a checkout still on their way to disk —
+   *  the editor's saves and the explorer's creates, renames, copies and
+   *  deletes — counted per agent under `gitScopeKey(environment, agentId)`.
+   *  A git action started before they land would commit without the change,
+   *  or have a stash undone by it, so the Git panel reads as busy while any
+   *  is (`useTransientFeedback`) and a file waits to open
+   *  ([`checkoutAtRest`]). Top-level like `gitBusy`, for the same reason: the
+   *  write belongs to the host it was sent to, whichever is on screen when it
+   *  lands. */
+  checkoutWrites: Record<string, number>;
   /** Sticky changes-state commit mode (Commit / & push / & open PR). Global
    *  across workspaces, persisted in settings until the user picks another. */
   gitCommitAction: GitCommitAction;
@@ -157,6 +167,10 @@ export interface GitSlice {
    *  Exclusive: a call while the lock is held does nothing and resolves
    *  `undefined`, and only the holder's completion releases it. */
   runGitBusy: (scoped: string, label: string, fn: () => Promise<unknown>) => Promise<unknown>;
+  /** Count `write`, one of the Code panel's writes to a checkout, under
+   *  `scoped` until it settles — landed or failed, since either way nothing
+   *  is left to wait for. */
+  trackCheckoutWrite: (scoped: string, write: Promise<unknown>) => void;
   /** Post a panel action's outcome under `scoped`, to lapse on its own. */
   noteGitAction: (scoped: string, text: string) => void;
   setGitCommitAction: (action: GitCommitAction) => void;
@@ -335,6 +349,32 @@ export function gitScopeKey(environmentId: string, checkout: string): string {
   return `${environmentId}:${checkout}`;
 }
 
+/** The Git panel action running on any of the agent's checkouts on
+ *  `environmentId`, as its busy label ("Stashing…"), or null when none is. */
+export function gitActionOn(
+  state: Pick<GitSlice, "gitBusy">,
+  environmentId: string,
+  agentId: string,
+): string | null {
+  const agent = gitScopeKey(environmentId, agentId);
+  const key = Object.keys(state.gitBusy).find((k) => k === agent || k.startsWith(`${agent}::`));
+  return key === undefined ? null : state.gitBusy[key];
+}
+
+/** Whether nothing this app started is changing the agent's checkouts on
+ *  `environmentId`: none of the Code panel's writes is on its way
+ *  (`checkoutWrites`) and none of the Git panel's actions is running on any
+ *  of them ([`gitActionOn`]). The one answer to "is the tree where it will
+ *  be?" for what reads a file to show or edit it. */
+export function checkoutAtRest(
+  state: Pick<GitSlice, "checkoutWrites" | "gitBusy">,
+  environmentId: string,
+  agentId: string,
+): boolean {
+  if ((state.checkoutWrites[gitScopeKey(environmentId, agentId)] ?? 0) > 0) return false;
+  return gitActionOn(state, environmentId, agentId) === null;
+}
+
 /** The mirror entry a host delegation report becomes, or null for one that has
  *  ended (`done` / `abandoned`). */
 function mirrorOf(e: DelegationEvent): Delegation | null {
@@ -443,6 +483,7 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get, { api, hostId }
     delegationNotices: {},
     gitBusy: {},
     gitNotices: {},
+    checkoutWrites: {},
     gitCommitAction: "agent-commit-pr" as GitCommitAction,
     publishApprovalWait: DEFAULT_PUBLISH_APPROVAL_WAIT,
     autoArchiveIdleDays: DEFAULT_AUTO_ARCHIVE_IDLE_DAYS,
@@ -682,6 +723,18 @@ export const createGitSlice: SliceCreator<GitSlice> = (set, get, { api, hostId }
           });
         }, DELEGATION_NOTICE_MS),
       );
+    },
+
+    trackCheckoutWrite: (k, write) => {
+      set((s) => ({
+        checkoutWrites: { ...s.checkoutWrites, [k]: (s.checkoutWrites[k] ?? 0) + 1 },
+      }));
+      const settled = () =>
+        set((s) => {
+          const { [k]: count = 1, ...rest } = s.checkoutWrites;
+          return { checkoutWrites: count > 1 ? { ...rest, [k]: count - 1 } : rest };
+        });
+      void write.then(settled, settled);
     },
 
     runGitBusy: async (k, label, fn) => {

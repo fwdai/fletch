@@ -4,7 +4,7 @@ import { useAppStore } from "@/store";
 import { useGate } from "@/store/capabilities";
 import type { RightPanelTab as TabId } from "@/store/types";
 import { CodePanel } from "./Code";
-import { GitPanel } from "./GitPanel";
+import { useChangedCount } from "./Code/useAgentGit";
 import { RunPanel } from "./RunPanel";
 import { TermPanel } from "./TermPanel";
 
@@ -18,18 +18,14 @@ interface Tab {
   live?: boolean;
 }
 
-/** Right rail: tabs for Code / Git / Run / Terminal (each feature-flagged in
+/** Right rail: tabs for Code / Run / Terminal (each feature-flagged in
  *  settings). The Code tab unifies the list of the agent's changes, each with
- *  its diff, with the file explorer/editor. */
+ *  its diff, with the file explorer/editor, and carries git beneath them. */
 export function RightPanel({ agent }: { agent: AgentRecord }) {
   const features = useAppStore((s) => s.features);
-  // Tab badge: prefer the live file list from `gitStates` (refreshed at 1s
-  // while the Git tab is open); fall back to `gitShortstats` (refreshed at
-  // 5s app-wide) so the badge is still meaningful when the Git tab isn't
-  // currently active.
-  const gitFiles = useAppStore(
-    (s) => s.gitStates[agent.id]?.files.length ?? s.gitShortstats[agent.id]?.file_count ?? 0,
-  );
+  // Tab badge: the files with uncommitted changes, across every checkout —
+  // the same count the Code panel's Changes switch goes by.
+  const gitFiles = useChangedCount(agent);
   // Live run state (setup or running) → the Run tab shows a green dot, matching
   // the Code panel's "Live" indicator, so a running app is visible from any tab.
   const runActive = useAppStore((s) => {
@@ -45,8 +41,7 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
   const shellGate = useGate("sideShell");
 
   const tabs: Tab[] = [
-    features.code && { id: "code", label: "Code", icon: "code" },
-    features.git && { id: "git", label: "Git", icon: "branch", count: gitFiles },
+    features.code && { id: "code", label: "Code", icon: "code", count: gitFiles },
     features.run && !runGate && { id: "run", label: "Run", icon: "play", live: runActive },
     features.terminal && !shellGate && { id: "term", label: "Terminal", icon: "terminal" },
   ].filter(Boolean) as Tab[];
@@ -55,18 +50,21 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
   // on the tab it was on — and ⌘1–⌘4 can pick one from anywhere. A remembered
   // tab may no longer be offered: its feature was switched off, or the host
   // cannot run it. Fall back to the first tab rather than an empty body.
+  // "git" is not a tab of its own: it is the Code tab with git unfolded.
   const savedTab = useAppStore((s) => s.rightPanelTabs[agent.id]);
   const setRightPanelTab = useAppStore((s) => s.setRightPanelTab);
   const selectTab = (id: TabId) => setRightPanelTab(agent.id, id);
-  const shown = savedTab && tabs.some((t) => t.id === savedTab) ? savedTab : (tabs[0]?.id ?? "git");
+  const gitOpen = savedTab === "git";
+  const wanted = gitOpen ? "code" : savedTab;
+  const shown = wanted && tabs.some((t) => t.id === wanted) ? wanted : (tabs[0]?.id ?? "code");
 
   if (tabs.length === 0) {
     return (
       <div className="empty-msg" style={{ margin: "auto" }}>
         <div className="et">No side panels enabled</div>
         <div>
-          Turn on Code, Git, Run, or Terminal in{" "}
-          <span style={{ color: "var(--accent)" }}>Settings</span>.
+          Turn on Code, Run, or Terminal in <span style={{ color: "var(--accent)" }}>Settings</span>
+          .
         </div>
       </div>
     );
@@ -80,7 +78,8 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
             <button
               key={t.id}
               className={`r-tab iflex-center text-sm ${shown === t.id ? "active" : ""}`}
-              onClick={() => selectTab(t.id)}
+              // A click on the tab already shown leaves what is unfolded in it.
+              onClick={() => shown !== t.id && selectTab(t.id)}
             >
               <Icon name={t.icon} />
               {t.label}
@@ -91,8 +90,13 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
         </div>
       </div>
       <div className="right-body">
-        {shown === "code" && <CodePanel agent={agent} />}
-        {shown === "git" && <GitPanel agent={agent} />}
+        {shown === "code" && (
+          <CodePanel
+            agent={agent}
+            gitOpen={gitOpen}
+            onGitOpen={(open) => selectTab(open ? "git" : "code")}
+          />
+        )}
         {shown === "run" && <RunPanel agent={agent} />}
         {shown === "term" && <TermPanel agent={agent} />}
       </div>
