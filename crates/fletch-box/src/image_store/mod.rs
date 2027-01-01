@@ -207,7 +207,7 @@ impl PinnedImage {
     /// launch agents the host-side contract no longer matches. A push to main
     /// that changes the image publishes this version (`box-image.yml`), so a
     /// merged build finds its image.
-    pub const VERSION: &'static str = "0.5.2";
+    pub const VERSION: &'static str = "0.5.3";
 
     /// Where the cloud image is published, and the fingerprint of its own
     /// inputs (`packaging/cloud-image/inputs.sh`): the cloud image this
