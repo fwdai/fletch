@@ -17,9 +17,10 @@
 // under it. While one is open the folded panel shows its line alone, and
 // acting means unfolding, which closes the editor (saving it) first — as
 // going to the Git tab once did. Neither overtakes the other in time either:
-// an action waits for the writes made here to land (`useCheckoutWrite`), and
-// a file folded back to mid-action opens once the action is over
-// (`useCheckoutFile`).
+// an action waits for the writes made here to land (`useCheckoutWrite`); a
+// file folded back to mid-action opens once the action is over
+// (`useCheckoutFile`); and the explorer changes nothing while one runs
+// (`useCheckoutChange`).
 import { useEffect, useState } from "react";
 import type { AgentRecord, DiffBaseMode } from "@/api";
 import { Icon } from "@/components/Icon";

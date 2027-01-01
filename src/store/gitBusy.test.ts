@@ -11,7 +11,7 @@ vi.mock("@/storage/settings", () => ({ setSetting: vi.fn() }));
 
 import { activeEngine } from "@/api/engine";
 import { LOCAL_ENVIRONMENT_ID, setEnvironmentsSource } from "./environments";
-import { checkoutAtRest, checkoutKey, createGitSlice, gitScopeKey } from "./git";
+import { checkoutAtRest, checkoutKey, createGitSlice, gitActionOn, gitScopeKey } from "./git";
 import type { AppState } from "./types";
 
 const makeStore = () =>
@@ -161,6 +161,15 @@ describe("checkoutAtRest", () => {
   it("is not while a git action runs on any of the agent's checkouts", () => {
     expect(atRest({ gitBusy: { [scoped("a1")]: "Stashing…" } })).toBe(false);
     expect(atRest({ gitBusy: { [scoped(checkoutKey("a1", "api"))]: "Pulling…" } })).toBe(false);
+  });
+
+  it("names the action running, for whoever has to say what it is waiting for", () => {
+    const on = (gitBusy: Record<string, string>) =>
+      gitActionOn({ gitBusy }, LOCAL_ENVIRONMENT_ID, "a1");
+    expect(on({})).toBeNull();
+    expect(on({ [scoped("a1")]: "Stashing…" })).toBe("Stashing…");
+    expect(on({ [scoped(checkoutKey("a1", "api"))]: "Pulling…" })).toBe("Pulling…");
+    expect(on({ [scoped("a10")]: "Stashing…" })).toBeNull();
   });
 
   it("does not wait on another agent, or on the same id on another host", () => {

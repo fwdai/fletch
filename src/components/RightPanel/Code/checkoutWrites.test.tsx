@@ -144,6 +144,65 @@ describe("Code panel · a change made in the explorer holds the git action click
   });
 });
 
+describe("Code panel · the explorer changes nothing while a git action runs", () => {
+  const rename = (to: string) => {
+    fireEvent.contextMenu(inTree("a.ts"));
+    fireEvent.click(screen.getByText("Rename…"));
+    const input = document.querySelector(".fp-name-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: to } });
+    fireEvent.blur(input);
+  };
+
+  it("refuses a rename made under a stash, and makes it on a fresh attempt once it is over", async () => {
+    ops.renameCheckoutPath.mockResolvedValue(undefined);
+    render(<RightPanel agent={agent} />);
+    await explore();
+    // A stash started from the folded footer is still running.
+    const stash = gitScopeKey(LOCAL_ENVIRONMENT_ID, "a1");
+    act(() => useAppStore.setState({ gitBusy: { [stash]: "Stashing…" } }));
+
+    rename("b.ts");
+    await settle();
+    expect(ops.renameCheckoutPath).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Git is working on this checkout (Stashing…). Try again when it is done.",
+    );
+    // Nothing was sent and nothing waits to be: the edit is over.
+    expect(document.querySelector(".fp-name-input")).toBeNull();
+    expect(useAppStore.getState().checkoutWrites).toEqual({});
+
+    act(() => useAppStore.setState({ gitBusy: {} }));
+    await settle();
+    expect(ops.renameCheckoutPath).not.toHaveBeenCalled();
+
+    rename("b.ts");
+    await settle();
+    expect(ops.renameCheckoutPath).toHaveBeenCalledTimes(1);
+    expect(ops.renameCheckoutPath).toHaveBeenCalledWith("a1", "a.ts", "b.ts");
+  });
+
+  it("refuses a delete and a duplicate the same way", async () => {
+    ops.deleteCheckoutPath = vi.fn().mockResolvedValue(undefined);
+    ops.copyCheckoutFile = vi.fn().mockResolvedValue(undefined);
+    render(<RightPanel agent={agent} />);
+    await explore();
+    const busy = gitScopeKey(LOCAL_ENVIRONMENT_ID, "a1");
+    act(() => useAppStore.setState({ gitBusy: { [busy]: "Switching branch…" } }));
+
+    fireEvent.contextMenu(inTree("a.ts"));
+    fireEvent.click(screen.getByText("Duplicate"));
+    await settle();
+    fireEvent.contextMenu(inTree("a.ts"));
+    fireEvent.click(screen.getByText("Delete"));
+    fireEvent.click(screen.getByText("Confirm Delete?"));
+    await settle();
+
+    expect(ops.copyCheckoutFile).not.toHaveBeenCalled();
+    expect(ops.deleteCheckoutPath).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("Switching branch…");
+  });
+});
+
 describe("Code panel · a file opens on a tree at rest", () => {
   const stash = gitScopeKey(LOCAL_ENVIRONMENT_ID, "a1");
 

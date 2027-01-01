@@ -349,19 +349,30 @@ export function gitScopeKey(environmentId: string, checkout: string): string {
   return `${environmentId}:${checkout}`;
 }
 
+/** The Git panel action running on any of the agent's checkouts on
+ *  `environmentId`, as its busy label ("Stashing…"), or null when none is. */
+export function gitActionOn(
+  state: Pick<GitSlice, "gitBusy">,
+  environmentId: string,
+  agentId: string,
+): string | null {
+  const agent = gitScopeKey(environmentId, agentId);
+  const key = Object.keys(state.gitBusy).find((k) => k === agent || k.startsWith(`${agent}::`));
+  return key === undefined ? null : state.gitBusy[key];
+}
+
 /** Whether nothing this app started is changing the agent's checkouts on
  *  `environmentId`: none of the Code panel's writes is on its way
  *  (`checkoutWrites`) and none of the Git panel's actions is running on any
- *  of them (`gitBusy`). The one answer to "is the tree where it will be?" for
- *  what reads a file to show or edit it. */
+ *  of them ([`gitActionOn`]). The one answer to "is the tree where it will
+ *  be?" for what reads a file to show or edit it. */
 export function checkoutAtRest(
   state: Pick<GitSlice, "checkoutWrites" | "gitBusy">,
   environmentId: string,
   agentId: string,
 ): boolean {
-  const agent = gitScopeKey(environmentId, agentId);
-  if ((state.checkoutWrites[agent] ?? 0) > 0) return false;
-  return !Object.keys(state.gitBusy).some((k) => k === agent || k.startsWith(`${agent}::`));
+  if ((state.checkoutWrites[gitScopeKey(environmentId, agentId)] ?? 0) > 0) return false;
+  return gitActionOn(state, environmentId, agentId) === null;
 }
 
 /** The mirror entry a host delegation report becomes, or null for one that has
