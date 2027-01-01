@@ -13,7 +13,7 @@ import { activeEngine } from "@/api/engine";
 import { dropAgentEntries } from "@/helpers/agentLookups";
 import { editorDraftKey, withoutAgentDrafts } from "./editorDrafts";
 import { LOCAL_ENVIRONMENT_ID, setEnvironmentsSource } from "./environments";
-import { createGitSlice, gitScopeKey } from "./git";
+import { checkoutAtRest, checkoutKey, createGitSlice, gitScopeKey } from "./git";
 import type { AppState } from "./types";
 
 const makeStore = () =>
@@ -107,25 +107,25 @@ describe("noteGitAction", () => {
   });
 });
 
-describe("trackEditorSave", () => {
+describe("trackCheckoutWrite", () => {
   const key = gitScopeKey(LOCAL_ENVIRONMENT_ID, "a1");
   const flushed = () => new Promise((r) => setTimeout(r, 0));
 
   it("counts a write until it lands", async () => {
     const store = makeStore();
     const save = deferred<void>();
-    store.getState().trackEditorSave(key, save.promise);
-    expect(store.getState().editorSaves[key]).toBe(1);
+    store.getState().trackCheckoutWrite(key, save.promise);
+    expect(store.getState().checkoutWrites[key]).toBe(1);
     save.resolve();
     await flushed();
-    expect(key in store.getState().editorSaves).toBe(false);
+    expect(key in store.getState().checkoutWrites).toBe(false);
   });
 
   it("stops counting a write that failed: nothing is left to wait for", async () => {
     const store = makeStore();
-    store.getState().trackEditorSave(key, Promise.reject(new Error("disk full")));
+    store.getState().trackCheckoutWrite(key, Promise.reject(new Error("disk full")));
     await flushed();
-    expect(key in store.getState().editorSaves).toBe(false);
+    expect(key in store.getState().checkoutWrites).toBe(false);
   });
 
   it("counts overlapping writes until the last settles, per agent and host", async () => {
@@ -133,17 +133,42 @@ describe("trackEditorSave", () => {
     const first = deferred<void>();
     const second = deferred<void>();
     const elsewhere = gitScopeKey("studio", "a1");
-    store.getState().trackEditorSave(key, first.promise);
-    store.getState().trackEditorSave(key, second.promise);
-    store.getState().trackEditorSave(elsewhere, deferred<void>().promise);
-    expect(store.getState().editorSaves[key]).toBe(2);
+    store.getState().trackCheckoutWrite(key, first.promise);
+    store.getState().trackCheckoutWrite(key, second.promise);
+    store.getState().trackCheckoutWrite(elsewhere, deferred<void>().promise);
+    expect(store.getState().checkoutWrites[key]).toBe(2);
     first.resolve();
     await flushed();
-    expect(store.getState().editorSaves[key]).toBe(1);
+    expect(store.getState().checkoutWrites[key]).toBe(1);
     second.resolve();
     await flushed();
-    expect(key in store.getState().editorSaves).toBe(false);
-    expect(store.getState().editorSaves[elsewhere]).toBe(1);
+    expect(key in store.getState().checkoutWrites).toBe(false);
+    expect(store.getState().checkoutWrites[elsewhere]).toBe(1);
+  });
+});
+
+describe("checkoutAtRest", () => {
+  const atRest = (over: Partial<Pick<AppState, "checkoutWrites" | "gitBusy">>) =>
+    checkoutAtRest({ checkoutWrites: {}, gitBusy: {}, ...over }, LOCAL_ENVIRONMENT_ID, "a1");
+  const scoped = (checkout: string) => gitScopeKey(LOCAL_ENVIRONMENT_ID, checkout);
+
+  it("is at rest with nothing on its way", () => {
+    expect(atRest({})).toBe(true);
+  });
+
+  it("is not while one of the Code panel's writes is landing", () => {
+    expect(atRest({ checkoutWrites: { [scoped("a1")]: 1 } })).toBe(false);
+  });
+
+  it("is not while a git action runs on any of the agent's checkouts", () => {
+    expect(atRest({ gitBusy: { [scoped("a1")]: "Stashing…" } })).toBe(false);
+    expect(atRest({ gitBusy: { [scoped(checkoutKey("a1", "api"))]: "Pulling…" } })).toBe(false);
+  });
+
+  it("does not wait on another agent, or on the same id on another host", () => {
+    expect(atRest({ gitBusy: { [scoped("a10")]: "Stashing…" } })).toBe(true);
+    expect(atRest({ checkoutWrites: { [scoped("a2")]: 1 } })).toBe(true);
+    expect(atRest({ gitBusy: { [gitScopeKey("studio", "a1")]: "Stashing…" } })).toBe(true);
   });
 });
 

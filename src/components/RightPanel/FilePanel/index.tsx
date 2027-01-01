@@ -32,6 +32,7 @@ import {
   type MenuState,
   type TreeNode,
 } from "./tree";
+import { useCheckoutWrite } from "./useCheckoutWrite";
 
 interface FilePanelProps {
   agent: AgentRecord;
@@ -46,6 +47,9 @@ interface FilePanelProps {
 
 export function FilePanel({ agent, openPath, onOpenPath, diffBase }: FilePanelProps) {
   const { api } = useEngine();
+  // Every change the explorer makes to the checkout goes through here, so a
+  // git action waits for it as it does for the editor's saves.
+  const write = useCheckoutWrite(agent.id);
   const [files, setFiles] = useState<CheckoutFile[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [query, setQuery] = useState("");
@@ -168,7 +172,7 @@ export function FilePanel({ agent, openPath, onOpenPath, diffBase }: FilePanelPr
           setEdit(null);
           return;
         }
-        await api.renameCheckoutPath(agent.id, from, dest);
+        await write(api.renameCheckoutPath(agent.id, from, dest));
         // An empty folder we're tracking moves with the rename; re-point it (and
         // any tracked descendants) or it would vanish and leave a phantom.
         if (edit.isDir) {
@@ -184,14 +188,14 @@ export function FilePanel({ agent, openPath, onOpenPath, diffBase }: FilePanelPr
         }
       } else if (edit.mode === "newFile") {
         const dest = joinPath(edit.parentDir, name);
-        await api.createCheckoutFile(agent.id, dest);
+        await write(api.createCheckoutFile(agent.id, dest));
         setEdit(null);
         await refresh();
         onOpenPath(dest);
         return;
       } else {
         const dest = joinPath(edit.parentDir, name);
-        await api.createCheckoutDir(agent.id, dest);
+        await write(api.createCheckoutDir(agent.id, dest));
         setPendingDirs((s) => new Set(s).add(dest));
         expand(dest);
       }
@@ -205,7 +209,7 @@ export function FilePanel({ agent, openPath, onOpenPath, diffBase }: FilePanelPr
   const doDelete = async (node: TreeNode) => {
     setOpError(null);
     try {
-      await api.deleteCheckoutPath(agent.id, node.path);
+      await write(api.deleteCheckoutPath(agent.id, node.path));
       // Drop any tracked empty-dir under what we just removed.
       setPendingDirs((s) => {
         const n = new Set(s);
@@ -224,7 +228,7 @@ export function FilePanel({ agent, openPath, onOpenPath, diffBase }: FilePanelPr
     setOpError(null);
     try {
       const dest = duplicatePath(node.path, allPaths);
-      await api.copyCheckoutFile(agent.id, node.path, dest);
+      await write(api.copyCheckoutFile(agent.id, node.path, dest));
       await refresh();
     } catch (e) {
       setOpError(errMsg(e));

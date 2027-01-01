@@ -113,7 +113,8 @@ const type = (text: string) => fireEvent.change(box(), { target: { value: text }
 const pass = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 /** Each write as [text, expected]. */
 const writes = () => writeCheckoutFile.mock.calls.map((c) => [c[2], c[3]]);
-const pending = () => useAppStore.getState().editorSaves[gitScopeKey(LOCAL_ENVIRONMENT_ID, "a1")];
+const pending = () =>
+  useAppStore.getState().checkoutWrites[gitScopeKey(LOCAL_ENVIRONMENT_ID, "a1")];
 const revertButton = () => screen.queryByTitle("Discard edits, restore the agent's version");
 
 beforeEach(() => {

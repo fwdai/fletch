@@ -16,11 +16,11 @@ import { CODE_THEMES } from "@/data/codeThemes";
 import { langLabel } from "@/data/languages";
 import { useAppStore } from "@/store";
 import { editorDraftKey } from "@/store/editorDrafts";
-import { gitScopeKey } from "@/store/git";
 import { bytesToBase64 } from "@/util/base64";
 import { useHljsTheme } from "@/util/codeTheme";
 import { highlightToHtml } from "@/util/highlight";
 import { ConflictBanner } from "./ConflictBanner";
+import { useCheckoutWrite } from "./useCheckoutWrite";
 import { ViewerHeader } from "./ViewerHeader";
 
 interface FileEditorProps {
@@ -52,6 +52,7 @@ export function FileEditor({
   onReload,
 }: FileEditorProps) {
   const { api, hostId } = useEngine();
+  const tracked = useCheckoutWrite(agent.id);
   const originalText = file.text;
   // Whether the file is on disk. One that is not is still shown — a deleted
   // file as the text it held — so the text on screen is not then what disk
@@ -194,8 +195,7 @@ export function FileEditor({
   //
   // A queued write is counted in the store from the moment it is asked for
   // until it settles, so git actions on this workspace wait for all of it
-  // (`GitSlice.editorSaves`), the wait in the queue included.
-  const saves = gitScopeKey(hostId, agent.id);
+  // (`useCheckoutWrite`), the wait in the queue included.
   const queueRef = useRef<Promise<unknown>>(Promise.resolve());
   const queuedRef = useRef(0);
   const enqueue = (job: () => Promise<void>): Promise<void> => {
@@ -204,8 +204,7 @@ export function FileEditor({
       queuedRef.current -= 1;
     });
     queueRef.current = run.catch(() => {});
-    useAppStore.getState().trackEditorSave(saves, run);
-    return run;
+    return tracked(run);
   };
   /** `text` over the file if it is still as last seen; false when it is not. */
   const writeGuarded = async (text: string): Promise<boolean> => {
@@ -310,7 +309,7 @@ export function FileEditor({
         }
       });
     };
-  }, [agent.id, path, api, saves, draftKey]);
+  }, [agent.id, path, api, tracked, draftKey]);
 
   // Restore the agent's version on disk and in the editor.
   const revert = () => {
