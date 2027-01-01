@@ -115,12 +115,10 @@ export const reviewInFlight = (state: ReviewState | null | undefined): boolean =
  *  reviewer to offer (the phone), so its menu is unchanged. */
 export interface ReviewFooterInput {
   state: ReviewState | null;
-  /** The custom agent that would review, for the label; null when none is
-   *  configured. */
+  /** The custom agent that would review, for the label. Null when the
+   *  built-in reviewer would, and on a paired host, whose reviewer is its own
+   *  to pick and not this app's to know. */
   reviewerName: string | null;
-  /** With no custom agent, the host reviews with its built-in reviewer. False
-   *  on a host from before it: there the menu offers the way to add one. */
-  builtIn: boolean;
   /** Why this host can't run a review (an old host), or null. */
   refusal: string | null;
 }
@@ -138,19 +136,16 @@ export interface FooterInput extends LadderInput {
 
 /** The Review group: start, re-run, stop or cancel the local reviewer, and
  *  reach its transcript. Starting while the coder is mid-turn is fine — the
- *  host queues it. Where nobody would review (no custom agent, on a host with
- *  no built-in reviewer) it offers the way to add one; on a host that can't
- *  run a review at all it is offered disabled with the reason. The label
- *  names who would review now, never who reviewed last. */
+ *  host queues it. On a host that can't run a review it is offered disabled
+ *  with the reason. The label names who would review now, never who reviewed
+ *  last. */
 export function reviewActions(input: ReviewFooterInput): FooterAction[] {
-  const { state, reviewerName, builtIn, refusal } = input;
+  const { state, reviewerName, refusal } = input;
   const items: FooterAction[] = [];
   if (state?.phase === "queued") {
     items.push({ key: "review-stop", label: "Cancel queued review", icon: "close" });
   } else if (state?.phase === "reviewing") {
     items.push({ key: "review-stop", label: "Stop review", icon: "stop" });
-  } else if (!reviewerName && !builtIn && !refusal) {
-    items.push({ key: "review-setup", label: "Set up a reviewer", icon: "search" });
   } else {
     const again = state != null && state.phase !== "idle" && state.phase !== "failed";
     const label = `${again ? "Re-review" : "Review now"}${reviewerName ? ` with ${reviewerName}` : ""}`;

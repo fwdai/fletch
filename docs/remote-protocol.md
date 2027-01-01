@@ -1909,7 +1909,10 @@ runs on the host and needs no PR, no origin and no GitHub login.
   and effort, so a review needs no setup (`reviewer.custom_agent_id` is then
   `null`). A host that does this lists `review_built_in` in
   `protocol.features`; one that does not refuses `review_start` with "No
-  reviewer is set up", and a client keeps offering the way to add one there. The brief is the custom agent's own or the built-in one; the host
+  reviewer is set up". The reviewer is resolved from the host's own library
+  and settings: a client's custom agents and its Review settings are its own
+  machine's, so it neither names a paired host's reviewer nor sets one up, and
+  it reads that refusal as "update the host, or add a Reviewer agent there". The brief is the custom agent's own or the built-in one; the host
   appends the review contract (read-only, report once through
   `review_submit`). One reviewer workspace per checkout, built from that
   reviewer's base, model, effort, skills and MCP servers, tagged

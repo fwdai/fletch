@@ -4,10 +4,10 @@ import { presetReviewAllChanges } from "@/components/RightPanel/Code/prefs";
 import { isCommitAction } from "@/components/RightPanel/primaryActions";
 import { providerLabel } from "@/data/providers";
 import { delegationLabel } from "@/delegation";
-import { useAppStore } from "@/store";
+import { useAppStore, useHostId } from "@/store";
 import { useGate } from "@/store/capabilities";
 import { checkoutKey } from "@/store/git";
-import { resolveReviewer } from "@/store/review";
+import { reviewerOn } from "@/store/review";
 import { checkoutBase } from "@/util/prState";
 import { ActionBar } from "./ActionBar";
 import { AutopilotHistory } from "./Autopilot";
@@ -106,17 +106,17 @@ export function GitRepoSection({
 
   // The local reviewer on this checkout: the host's state (a mirror, like
   // `delegations`), the custom agent that would review (none is fine: the
-  // host's built-in reviewer runs, and on a host from before it the controls
-  // offer to set one up), and the older host that can't run a review at all.
+  // built-in reviewer runs, and a paired host's is its own to pick), and the
+  // older host that can't run a review at all.
   const review = useAppStore((s) => s.reviews[key] ?? null);
   const customAgents = useAppStore((s) => s.customAgents);
   const reviewAgentId = useAppStore((s) => s.reviewAgentId);
+  const hostId = useHostId();
   const reviewer = useMemo(
-    () => resolveReviewer(customAgents, reviewAgentId),
-    [customAgents, reviewAgentId],
+    () => reviewerOn(hostId, customAgents, reviewAgentId),
+    [hostId, customAgents, reviewAgentId],
   );
   const reviewGate = useGate("review");
-  const builtInReviewer = useGate("reviewBuiltIn") === null;
   const nowMs = useReviewClock(review?.phase);
   // Who a queued review waits for, as the composer names the agent: its
   // custom agent, else its provider.
@@ -179,12 +179,7 @@ export function GitRepoSection({
     primaryCheckout: subdir === undefined,
     // The reviewer reads the tree, so it is offered on the tree's lane.
     reviewMenu: actsOnTree
-      ? {
-          state: review,
-          reviewerName: reviewer?.name ?? null,
-          builtIn: builtInReviewer,
-          refusal: reviewGate,
-        }
+      ? { state: review, reviewerName: reviewer?.name ?? null, refusal: reviewGate }
       : undefined,
   });
 
@@ -265,7 +260,7 @@ export function GitRepoSection({
     nowMs,
   ]);
 
-  // The Review row's controls: one button (set up / start / re-run / stop), and
+  // The Review row's controls: one button (start / re-run / stop), and
   // the per-thread fix and dismiss. Off the lane whose tree it reads, none.
   // Stop also cancels a start the host is holding for the coder's turn.
   const reviewing = reviewInFlight(review);
@@ -276,12 +271,10 @@ export function GitRepoSection({
           state: review,
           action: reviewing
             ? { label: "Stop", onRun: () => runAction("review-stop") }
-            : reviewer || builtInReviewer
-              ? {
-                  label: reviewAgain ? "Re-review" : "Review",
-                  onRun: () => runAction("review-start"),
-                }
-              : { label: "Set up", onRun: () => runAction("review-setup") },
+            : {
+                label: reviewAgain ? "Re-review" : "Review",
+                onRun: () => runAction("review-start"),
+              },
           onFix: fixThread,
           onDismiss: dismissThread,
           onOpenReviewer: review?.reviewer?.agent_id ? () => runAction("review-open") : null,

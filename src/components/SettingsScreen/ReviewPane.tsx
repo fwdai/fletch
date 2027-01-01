@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/Button";
 import { Select, type SelectOption } from "@/components/ui/Select";
 import { REVIEWER_PRESET } from "@/starterPack";
 import { useAppStore } from "@/store";
-import { useGate } from "@/store/capabilities";
+import { hostReviewNote, useGate } from "@/store/capabilities";
 import { REVIEWER_NAME, resolveReviewer } from "@/store/review";
 import { Mono } from "./CustomAgents/Mono";
 import { SetGroup, SetHead, SetRow, SetToggle } from "./primitives";
@@ -13,11 +13,12 @@ import { SetGroup, SetHead, SetRow, SetToggle } from "./primitives";
  *  Reviewer when there is one, else its built-in reviewer. */
 const DEFAULT_PICK = "";
 
-/** The local reviewer: whether it runs when a PR opens, and who does the
- *  reviewing — the host's built-in reviewer until a custom agent is picked,
- *  or nobody yet on a host from before the built-in one. A custom agent is
- *  the whole brief — what it pays attention to — so editing it is the way to
- *  shape reviews. */
+/** The local reviewer on This Mac: whether it runs when a PR opens, and who
+ *  does the reviewing — the built-in reviewer until a custom agent is picked.
+ *  A custom agent is the whole brief — what it pays attention to — so editing
+ *  it is the way to shape reviews. The page is This Mac's whichever hosts are
+ *  paired (a host picks its reviewer from its own library), and says so while
+ *  one is. */
 export function ReviewPane() {
   const onPrOpen = useAppStore((s) => s.reviewOnPrOpen);
   const setOnPrOpen = useAppStore((s) => s.setReviewOnPrOpen);
@@ -30,9 +31,7 @@ export function ReviewPane() {
   // The loop runs on the host, so a host from before it has nothing to set.
   const gate = useGate("review");
   const tip = gate ?? undefined;
-  // With no custom agent the host's built-in reviewer runs; a host from
-  // before it reviews nothing until one is added.
-  const builtIn = useGate("reviewBuiltIn") === null;
+  const hostNote = useAppStore((s) => hostReviewNote(Object.values(s.environments)));
 
   const effective = useMemo(() => resolveReviewer(agents, pickedId), [agents, pickedId]);
   const seeded = agents.some((a) => a.name.trim().toLowerCase() === REVIEWER_NAME.toLowerCase());
@@ -42,12 +41,8 @@ export function ReviewPane() {
   const options: SelectOption<string>[] = [
     {
       value: DEFAULT_PICK,
-      label: seeded ? `${REVIEWER_NAME} (default)` : builtIn ? "Built-in (default)" : "None yet",
-      hint: seeded
-        ? "the starter pack's reviewer"
-        : builtIn
-          ? "the coding agent's own provider"
-          : "create the Reviewer below",
+      label: seeded ? `${REVIEWER_NAME} (default)` : "Built-in (default)",
+      hint: seeded ? "the starter pack's reviewer" : "the coding agent's own provider",
     },
     ...agents.map((a) => ({
       value: a.id,
@@ -77,11 +72,7 @@ export function ReviewPane() {
       <SetGroup label="When">
         <SetRow
           title="Review on PR open"
-          sub={
-            effective || builtIn
-              ? "Review each PR when it opens, and again after the agent addresses findings."
-              : "Waits for a reviewer. Add one below and PRs get reviewed as they open."
-          }
+          sub="Review each PR when it opens, and again after the agent addresses findings."
         >
           <SetToggle
             on={onPrOpen}
@@ -98,9 +89,7 @@ export function ReviewPane() {
           sub={
             effective
               ? `${effective.name} reviews on ${effective.base}${effective.model ? ` · ${effective.model}` : ""}.`
-              : builtIn
-                ? "The built-in reviewer, on the same provider as the agent whose change it reads."
-                : "No reviewer yet. Create the Reviewer, or pick any custom agent."
+              : "The built-in reviewer, on the same provider as the agent whose change it reads."
           }
         >
           <Select<string>
@@ -112,19 +101,11 @@ export function ReviewPane() {
           />
         </SetRow>
         <SetRow
-          title={
-            effective
-              ? `Edit ${effective.name}'s brief`
-              : builtIn
-                ? "Customize the reviewer"
-                : "Create the Reviewer"
-          }
+          title={effective ? `Edit ${effective.name}'s brief` : "Customize the reviewer"}
           sub={
             effective
               ? "Tell it what to flag and what to leave alone."
-              : builtIn
-                ? "Create a Reviewer agent from the built-in brief, with a model and brief you can edit."
-                : "Add the starter pack's Reviewer agent."
+              : "Create a Reviewer agent from the built-in brief, with a model and brief you can edit."
           }
         >
           {effective ? (
@@ -136,16 +117,13 @@ export function ReviewPane() {
               <Icon name="edit" size={12} /> Edit brief
             </Button>
           ) : (
-            <Button
-              variant={builtIn ? "outline" : "primary"}
-              size="sm"
-              onClick={() => void createReviewer()}
-            >
+            <Button variant="outline" size="sm" onClick={() => void createReviewer()}>
               <Icon name="plus" size={12} /> Create Reviewer
             </Button>
           )}
         </SetRow>
       </SetGroup>
+      {hostNote && <div className="set-gh-hint text-sm">{hostNote}</div>}
     </div>
   );
 }

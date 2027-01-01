@@ -1,9 +1,7 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Transport } from "@/api/transport";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { CustomAgent } from "@/storage/customAgents";
-import { stopHost, useAppStore } from "@/store";
-import { HostContext } from "@/store/hostScope";
+import { useAppStore } from "@/store";
 import { render, screen } from "@/test/render";
 import { ReviewPane } from "./ReviewPane";
 
@@ -23,39 +21,10 @@ const agent = (over: Partial<CustomAgent>): CustomAgent => ({
   ...over,
 });
 
-const STUDIO = "studio";
-
-const transport: Transport = {
-  call: <T,>() => Promise.resolve(undefined as T),
-  on: () => Promise.resolve(() => {}),
-};
-
-/** Pair a host that answers `review_start`, with or without the built-in
- *  reviewer, and render the pane scoped to it. */
-function onPairedHost(features: string[]) {
-  useAppStore.getState().upsertEnvironment({
-    id: STUDIO,
-    name: "Studio",
-    kind: "remote",
-    connection: "connected",
-    transport,
-    protocol: { version: 2, ops: ["review_start"], events: [], features },
-  });
-  return render(
-    <HostContext.Provider value={STUDIO}>
-      <ReviewPane />
-    </HostContext.Provider>,
-  );
-}
-
+// With a host paired: SettingsHost.test.tsx, through the Settings screen.
 describe("Settings › Review", () => {
   beforeEach(() => {
     useAppStore.setState(useAppStore.getInitialState(), true);
-  });
-
-  afterEach(async () => {
-    await stopHost(STUDIO);
-    useAppStore.getState().removeEnvironment(STUDIO);
   });
 
   it("names the built-in reviewer when no custom agent reviews, and offers to customize it", () => {
@@ -65,6 +34,8 @@ describe("Settings › Review", () => {
     expect(screen.getByRole("button", { name: /Create Reviewer/ })).toBeTruthy();
     expect(screen.queryByText(/No reviewer yet/)).toBeNull();
     expect(screen.queryByText(/Waits for a reviewer/)).toBeNull();
+    // Nothing to say about hosts while none is paired.
+    expect(screen.queryByText(/This Mac's/)).toBeNull();
   });
 
   it("names the custom agent that reviews once there is one", () => {
@@ -79,19 +50,5 @@ describe("Settings › Review", () => {
     useAppStore.setState({ customAgents: [agent({ name: "Architect" })], reviewAgentId: "gone" });
     render(<ReviewPane />);
     expect(screen.getByText(/^The built-in reviewer, on the same provider/)).toBeTruthy();
-  });
-
-  it("names the built-in reviewer on a paired host that has it", () => {
-    onPairedHost(["review_built_in"]);
-    expect(screen.getByText(/^The built-in reviewer, on the same provider/)).toBeTruthy();
-    expect(screen.queryByText(/No reviewer yet/)).toBeNull();
-  });
-
-  it("still asks for a reviewer on a paired host from before the built-in one", () => {
-    onPairedHost([]);
-    expect(screen.getByText(/^No reviewer yet\./)).toBeTruthy();
-    expect(screen.getByText(/^Waits for a reviewer\./)).toBeTruthy();
-    expect(screen.getByText("Create the Reviewer")).toBeTruthy();
-    expect(screen.queryByText(/The built-in reviewer/)).toBeNull();
   });
 });

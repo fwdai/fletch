@@ -241,12 +241,15 @@ export const GATES = {
   },
   /** The host's built-in reviewer: a review with no custom agent set up. A
    *  host from before it answers `review_start` and refuses it until a custom
-   *  reviewer exists, so its clients keep offering the way to add one. */
+   *  reviewer exists in its own library, which this app neither sees nor
+   *  writes. So no control closes on this gate: the start is offered, and
+   *  this reason is what a refusal reads as (`reviewStartError`). */
   reviewBuiltIn: {
     op: "review_start",
     feature: "review_built_in",
     label: "Built-in reviewer",
-    reason: "This host reviews only with a custom agent. Update it, or add a reviewer.",
+    reason:
+      "This host reviews only with a custom agent set up on it. Update the host, or add a Reviewer agent there.",
   },
   fork: {
     op: "fork_agent",

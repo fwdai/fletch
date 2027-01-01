@@ -13,6 +13,7 @@ import {
   gateReason,
   hostAccountNote,
   hostProvidersNote,
+  hostReviewNote,
   hostSignInFix,
   hostSkew,
   hostVersionLabel,
@@ -539,6 +540,39 @@ describe("hostProvidersNote", () => {
 
   it("says nothing about a provider whose login state is unknown", () => {
     expect(hostProvidersNote(withProviders([provider({ id: "pi", auth: "unknown" })]))).toBeNull();
+  });
+});
+
+describe("hostReviewNote", () => {
+  const named = (env: EnvironmentEntry, name: string): EnvironmentEntry => ({ ...env, name });
+
+  it("says nothing while no host is paired", () => {
+    expect(hostReviewNote([local])).toBeNull();
+  });
+
+  it("says the page is This Mac's and a host picks its own reviewer", () => {
+    expect(hostReviewNote([local, current()])).toBe(
+      "These settings are This Mac's. Cloud box picks its own reviewer, from the agents on it.",
+    );
+    expect(hostReviewNote([local, current(), named(current(), "Studio")])).toBe(
+      "These settings are This Mac's. Each paired host picks its own reviewer, from the agents on it.",
+    );
+  });
+
+  it("names the connected hosts from before the built-in reviewer", () => {
+    const before = host([...V2_DEFAULT_OPS, ...GATED_OPS]);
+    expect(hostReviewNote([local, before])).toContain(
+      "Cloud box has no built-in reviewer: update it, or add a Reviewer agent there.",
+    );
+    expect(hostReviewNote([local, before, named(before, "Studio")])).toContain(
+      "Cloud box and Studio have no built-in reviewer: update them, or add a Reviewer agent there.",
+    );
+    // A host that runs no review at all is the host note's to report, and one
+    // that has not answered a handshake has said nothing yet.
+    expect(hostReviewNote([local, host()])).not.toContain("built-in");
+    expect(hostReviewNote([local, { ...before, connection: "connecting" }])).not.toContain(
+      "built-in",
+    );
   });
 });
 

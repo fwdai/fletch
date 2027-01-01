@@ -263,7 +263,6 @@ describe("buildFooter · the local reviewer", () => {
   ): NonNullable<FooterInput["reviewMenu"]> => ({
     state: null,
     reviewerName: "Reviewer",
-    builtIn: true,
     refusal: null,
     ...over,
   });
@@ -340,25 +339,6 @@ describe("buildFooter · the local reviewer", () => {
     expect(group(f, "Review")?.items).toEqual([
       { key: "review-start", label: "Review now", icon: "search" },
     ]);
-  });
-
-  it("offers to set one up where nobody would review: no custom reviewer, on a host with no built-in one", () => {
-    const f = footer({
-      git: git({ files: [file()] }),
-      reviewMenu: menu({ reviewerName: null, builtIn: false }),
-    });
-    expect(group(f, "Review")?.items).toEqual([
-      { key: "review-setup", label: "Set up a reviewer", icon: "search" },
-    ]);
-    // A custom reviewer is enough there.
-    const custom = footer({
-      git: git({ files: [file()] }),
-      reviewMenu: menu({ builtIn: false }),
-    });
-    expect(group(custom, "Review")?.items[0]).toMatchObject({
-      key: "review-start",
-      label: "Review now with Reviewer",
-    });
   });
 
   it("names who would review now, not who reviewed last", () => {

@@ -49,15 +49,24 @@ const transport: Transport = {
 
 /** Pair the studio the way the registry publishes a host: an entry with its
  *  connection, and a partition with it. It answers the host settings ops but
- *  not `review_start`, so its review gate is closed. */
-function pairStudio(connection: "connected" | "disconnected" = "connected") {
+ *  not `review_start`, so its review gate is closed — unless `surface` adds
+ *  to what it answers and does. */
+function pairStudio(
+  connection: "connected" | "disconnected" = "connected",
+  surface: { ops?: string[]; features?: string[] } = {},
+) {
   useAppStore.getState().upsertEnvironment({
     id: STUDIO,
     name: "Studio",
     kind: "remote",
     connection,
     transport,
-    protocol: { version: 2, ops: [...requiredOps("hostSettings")], events: [], features: [] },
+    protocol: {
+      version: 2,
+      ops: [...requiredOps("hostSettings"), ...(surface.ops ?? [])],
+      events: [],
+      features: surface.features ?? [],
+    },
   });
 }
 
@@ -168,6 +177,59 @@ describe("Settings with a paired host", () => {
 
     goTo("git");
     expect(picker()?.textContent).toContain("Studio");
+  });
+
+  it("keeps Review about This Mac's reviewer, and says a host picks its own", () => {
+    // The studio answers `review_start` but is from before the built-in
+    // reviewer, and has no custom agent this app could know of. This Mac has
+    // neither picked nor made one, so its own built-in reviewer runs here.
+    useAppStore.getState().removeEnvironment(STUDIO);
+    pairStudio("connected", { ops: ["review_start"] });
+    open("general");
+    pick("Studio");
+
+    goTo("review");
+
+    expect(screen.getByText(/^The built-in reviewer, on the same provider/)).toBeTruthy();
+    expect(screen.queryByText(/No reviewer yet/)).toBeNull();
+    const note = screen.getByText(/^These settings are This Mac's\./).textContent ?? "";
+    expect(note).toContain("Studio picks its own reviewer, from the agents on it.");
+    expect(note).toContain(
+      "Studio has no built-in reviewer: update it, or add a Reviewer agent there.",
+    );
+  });
+
+  it("names This Mac's custom reviewer without reading it as the host's", () => {
+    // A custom reviewer on This Mac, a studio with the built-in one: the page
+    // shows the first and claims nothing about the second's.
+    useAppStore.getState().removeEnvironment(STUDIO);
+    pairStudio("connected", { ops: ["review_start"], features: ["review_built_in"] });
+    useAppStore.setState({
+      customAgents: [
+        {
+          id: "ca-1",
+          name: "Reviewer",
+          description: "",
+          color: 25,
+          base: "codex",
+          model: null,
+          effort: null,
+          instructions: "",
+          skillIds: [],
+          mcpServerIds: [],
+          created_at: 0,
+          updated_at: 0,
+        },
+      ],
+    });
+
+    open("review");
+
+    expect(screen.getByText("Reviewer reviews on codex.")).toBeTruthy();
+    const note = screen.getByText(/^These settings are This Mac's\./).textContent ?? "";
+    expect(note).toBe(
+      "These settings are This Mac's. Studio picks its own reviewer, from the agents on it.",
+    );
   });
 
   it("starts on This Mac again the next time Settings opens", () => {
