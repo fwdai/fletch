@@ -566,7 +566,7 @@ export const createDraftsSlice: SliceCreator<DraftsSlice> = (set, get, engine) =
         set((state) => {
           const { [id]: _droppedDraft, ...restComposerDrafts } = state.composerDrafts;
           const patches: Partial<AppState> = {
-            ...dropAgentEntries(state, rec.id),
+            ...dropAgentEntries(state, rec.id, hostId),
             workspace: adoptSpawnedAgent(state.workspace, rec),
             selectedAgentId: rec.id,
             drafts: state.drafts.filter((d) => d.id !== id),

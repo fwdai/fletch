@@ -155,7 +155,7 @@ export const createReposSlice: SliceCreator<ReposSlice> = (set, get, { api, host
     const deletedIds = result.deleted_agent_ids;
     for (const id of deletedIds) dropShellBuffer(hostId, id);
     set((state) => ({
-      ...dropAgentsEntries(state, deletedIds),
+      ...dropAgentsEntries(state, deletedIds, hostId),
       workspace: result.workspace,
       selectedAgentId: deletedIds.includes(state.selectedAgentId ?? "")
         ? null

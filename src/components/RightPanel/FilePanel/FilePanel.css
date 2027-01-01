@@ -404,6 +404,11 @@
   font-size: var(--fs-xs);
   font-weight: 500;
 }
+/* waiting on something in flight: there, but not to be pressed */
+.fp-meta-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
 .fp-meta-btn:hover {
   background: var(--hover);
   color: var(--fg-0);
@@ -457,6 +462,16 @@
   color: var(--success);
   background: color-mix(in oklch, var(--success), transparent 92%);
   border-bottom: 1px solid color-mix(in oklch, var(--success), transparent 80%);
+}
+.fp-banner.conflict {
+  color: var(--att);
+  background: color-mix(in oklch, var(--att), transparent 92%);
+  border-bottom: 1px solid color-mix(in oklch, var(--att), transparent 80%);
+}
+.fp-banner-acts {
+  margin-left: auto;
+  flex-shrink: 0;
+  gap: 6px;
 }
 
 /* ── editor (textarea + highlight overlay + gutter) ── */

@@ -7,7 +7,7 @@
 //! wrappers the desktop's file panel invokes live in
 //! `src-tauri/src/commands/files.rs` and reach in here.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
@@ -104,6 +104,10 @@ pub struct CheckoutFileContents {
     pub chg_mod: Vec<u32>,
     pub binary: bool,
     pub too_large: bool,
+    /// The file is not on disk: deleted (its `text` is then what it held), or
+    /// never there. An editor's first save of it expects exactly that
+    /// ([`Expected::Missing`]).
+    pub missing: bool,
     /// The file as an image the webview can draw, when it is one. A raster
     /// image is `binary` with no `text`; an SVG carries both.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -734,10 +738,12 @@ pub async fn read_checkout_file_impl(
         chg_mod: vec![],
         binary,
         too_large,
+        missing: false,
         image: None,
     };
 
-    let bytes = if status.as_deref() == Some("D") {
+    let deleted = status.as_deref() == Some("D");
+    let bytes = if deleted {
         // Deleted by the agent: the file is gone from disk, so show its prior
         // contents from the parent ref (the design lets you re-create it).
         let bytes = git::show_file(&checkout, &diff_ref, &path)
@@ -752,7 +758,10 @@ pub async fn read_checkout_file_impl(
         let exec = crate::exec::for_path(&checkout);
         let stat = exec.stat_async(&abs).await.ok().flatten();
         let Some(meta) = stat.filter(|m| m.is_file) else {
-            return Ok(empty(String::new(), false, false));
+            return Ok(CheckoutFileContents {
+                missing: true,
+                ..empty(String::new(), false, false)
+            });
         };
         if meta.len > MAX_FILE_BYTES {
             return Ok(empty(String::new(), false, true));
@@ -790,6 +799,7 @@ pub async fn read_checkout_file_impl(
         chg_mod,
         binary: false,
         too_large: false,
+        missing: deleted,
         image,
     })
 }
@@ -823,22 +833,74 @@ pub async fn resolve_new_path(checkout: &Path, rel: &str) -> Result<PathBuf> {
     Ok(abs)
 }
 
+/// How a write of the editor's ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WriteOutcome {
+    Written,
+    /// Nothing was written: the file no longer holds what the writer last saw
+    /// there (`expected`), so writing would undo someone else's change.
+    Changed,
+}
+
+/// What a guarded write expects to find in the file's place: the state the
+/// writer last saw. Absence is its own case, not empty text: an empty file
+/// that was deleted, or a deleted one that came back empty, has changed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Expected {
+    /// A file holding exactly this text. A file that is not valid UTF-8 never
+    /// does: the editor was shown a lossy reading of it, and writing that
+    /// back would rewrite its bytes.
+    Text { text: String },
+    /// No file there (anything else in its place, a directory, is no file).
+    Missing,
+}
+
+impl Expected {
+    fn as_exec(&self) -> crate::exec::Expect<'_> {
+        match self {
+            Self::Text { text } => crate::exec::Expect::Bytes(text.as_bytes()),
+            Self::Missing => crate::exec::Expect::Missing,
+        }
+    }
+}
+
 /// Overwrite a checkout file with new contents (the editor's Save / Revert).
+///
+/// With `expected` the write is guarded: it happens only if the file is still
+/// as the writer last saw it, and answers [`WriteOutcome::Changed`] otherwise.
+/// The agent, and git, write these files too; an editor that saves its whole
+/// buffer would undo their change without this. The check and the write are
+/// made where the file lives, as one step ([`Executor::write_if_async`]).
+///
+/// [`Executor::write_if_async`]: crate::exec::Executor::write_if_async
 pub async fn write_checkout_file_impl(
     supervisor: &Supervisor,
     agent_id: &str,
     path: &str,
     contents: &str,
-) -> Result<()> {
+    expected: Option<&Expected>,
+) -> Result<WriteOutcome> {
     let (checkout, _base, path, _held_path) =
         checkout_scope_for_path(supervisor, agent_id, path).await?;
     let abs = safe_join(&checkout, &path)?;
     let exec = crate::exec::for_path(&checkout);
-    if let Some(dir) = abs.parent() {
-        exec.create_dir_all_async(dir).await?;
-    }
-    exec.write_async(&abs, contents.as_bytes()).await?;
-    Ok(())
+    let Some(expected) = expected else {
+        if let Some(dir) = abs.parent() {
+            exec.create_dir_all_async(dir).await?;
+        }
+        exec.write_async(&abs, contents.as_bytes()).await?;
+        return Ok(WriteOutcome::Written);
+    };
+    let wrote = exec
+        .write_if_async(&abs, contents.as_bytes(), expected.as_exec())
+        .await?;
+    Ok(if wrote {
+        WriteOutcome::Written
+    } else {
+        WriteOutcome::Changed
+    })
 }
 
 /// Rename/move a checkout path (file or directory). Refuses to clobber an
@@ -1459,5 +1521,33 @@ mod preview_image_tests {
     fn other_bytes_are_no_image() {
         assert_eq!(preview_image("bin", b"\0\x01\x02"), None);
         assert_eq!(preview_image("svg", b"not markup"), None);
+    }
+}
+
+#[cfg(test)]
+mod guarded_write_tests {
+    use super::Expected;
+    use crate::exec::Expect;
+
+    #[test]
+    fn expected_reads_from_the_wire_shape() {
+        let t: Expected = serde_json::from_str(r#"{"kind":"text","text":"one"}"#).unwrap();
+        assert_eq!(
+            t,
+            Expected::Text {
+                text: "one".to_string()
+            }
+        );
+        let m: Expected = serde_json::from_str(r#"{"kind":"missing"}"#).unwrap();
+        assert_eq!(m, Expected::Missing);
+    }
+
+    #[test]
+    fn expects_the_texts_bytes_or_no_file() {
+        let t = Expected::Text {
+            text: "one\n".to_string(),
+        };
+        assert_eq!(t.as_exec(), Expect::Bytes(b"one\n"));
+        assert_eq!(Expected::Missing.as_exec(), Expect::Missing);
     }
 }

@@ -4,6 +4,7 @@
 
 import type { AgentRecord, AgentStatus, FolderGrantsUpdate, Workspace } from "../api";
 import type { AppState, DraftAgent } from "../store";
+import { withoutAgentDrafts } from "../store/editorDrafts";
 
 /** An agent's record, wherever it lives: the sidebar snapshot, or the
  *  off-sidebar registry for chats the snapshot deliberately omits (Roadmap PM
@@ -157,9 +158,15 @@ export function endedAgentIds(prev: Workspace | null, next: Workspace): string[]
 }
 
 /** `dropAgentEntries` for each of `ids`, as one state patch. */
-export function dropAgentsEntries(state: AppState, ids: readonly string[]): Partial<AppState> {
+export function dropAgentsEntries(
+  state: AppState,
+  ids: readonly string[],
+  hostId: string,
+): Partial<AppState> {
   let patch: Partial<AppState> = {};
-  for (const id of ids) patch = { ...patch, ...dropAgentEntries({ ...state, ...patch }, id) };
+  for (const id of ids) {
+    patch = { ...patch, ...dropAgentEntries({ ...state, ...patch }, id, hostId) };
+  }
   return patch;
 }
 
@@ -169,8 +176,9 @@ export function dropAgentsEntries(state: AppState, ids: readonly string[]): Part
  *  agent ended elsewhere (`endedAgentIds`), and by a spawn, whose agent starts
  *  with none of what an earlier holder of its name left — dropping these is
  *  safe because History re-loads an archived agent's transcript fresh from
- *  disk. */
-export function dropAgentEntries(state: AppState, id: string): Partial<AppState> {
+ *  disk. `hostId` is the environment the agent is on: of the maps here only
+ *  `editorDrafts` is shared between hosts, which reuse agent ids. */
+export function dropAgentEntries(state: AppState, id: string, hostId: string): Partial<AppState> {
   const { [id]: _log, ...managedLogs } = state.managedLogs;
   const { [id]: _loading, ...transcriptLoading } = state.transcriptLoading;
   const { [id]: _loaded, ...transcriptLoaded } = state.transcriptLoaded;
@@ -213,7 +221,11 @@ export function dropAgentEntries(state: AppState, id: string): Partial<AppState>
   const { [id]: _undo, ...codeUndo } = state.codeUndo;
   // A folder change waiting on the agent's turn dies with its process.
   const { [id]: _waiting, ...folderChangeWaiting } = state.folderChangeWaiting;
+  // Edits the file editor kept for a file's next opening: the files go with
+  // the agent, and a recycled name must not open one onto them.
+  const editorDrafts = withoutAgentDrafts(state.editorDrafts, hostId, id);
   return {
+    editorDrafts,
     offSidebarAgents,
     folderChangeWaiting,
     backgroundTasks,

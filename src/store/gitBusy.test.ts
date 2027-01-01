@@ -10,6 +10,8 @@ vi.mock("@/api", () => ({ api: {} }));
 vi.mock("@/storage/settings", () => ({ setSetting: vi.fn() }));
 
 import { activeEngine } from "@/api/engine";
+import { dropAgentEntries } from "@/helpers/agentLookups";
+import { editorDraftKey, withoutAgentDrafts } from "./editorDrafts";
 import { LOCAL_ENVIRONMENT_ID, setEnvironmentsSource } from "./environments";
 import { checkoutAtRest, checkoutKey, createGitSlice, gitScopeKey } from "./git";
 import type { AppState } from "./types";
@@ -167,5 +169,97 @@ describe("checkoutAtRest", () => {
     expect(atRest({ gitBusy: { [scoped("a10")]: "Stashing…" } })).toBe(true);
     expect(atRest({ checkoutWrites: { [scoped("a2")]: 1 } })).toBe(true);
     expect(atRest({ gitBusy: { [gitScopeKey("studio", "a1")]: "Stashing…" } })).toBe(true);
+  });
+});
+
+describe("editor drafts", () => {
+  const key = editorDraftKey(LOCAL_ENVIRONMENT_ID, "a1", "src/a.ts");
+
+  it("keeps one per file until it is dropped", () => {
+    const store = makeStore();
+    store.getState().keepEditorDraft(key, "mine");
+    store.getState().keepEditorDraft(key, "mine, later");
+    expect(store.getState().editorDrafts).toEqual({ [key]: "mine, later" });
+    store.getState().dropEditorDraft(key);
+    expect(store.getState().editorDrafts).toEqual({});
+  });
+
+  it("leaves the store as it is when there is nothing to drop", () => {
+    const store = makeStore();
+    const before = store.getState().editorDrafts;
+    store.getState().dropEditorDraft(key);
+    expect(store.getState().editorDrafts).toBe(before);
+  });
+
+  it("tells files, agents and hosts apart", () => {
+    const keys = [
+      key,
+      editorDraftKey(LOCAL_ENVIRONMENT_ID, "a1", "src/b.ts"),
+      editorDraftKey(LOCAL_ENVIRONMENT_ID, "a2", "src/a.ts"),
+      editorDraftKey("studio", "a1", "src/a.ts"),
+    ];
+    expect(new Set(keys).size).toBe(4);
+  });
+
+  it("forgets an archived agent's drafts and no one else's", () => {
+    const other = editorDraftKey(LOCAL_ENVIRONMENT_ID, "a10", "src/a.ts");
+    const elsewhere = editorDraftKey("studio", "a1", "src/a.ts");
+    const drafts = {
+      [key]: "x",
+      [editorDraftKey(LOCAL_ENVIRONMENT_ID, "a1", "b.ts")]: "y",
+      [other]: "z",
+      [elsewhere]: "w",
+    };
+    expect(withoutAgentDrafts(drafts, LOCAL_ENVIRONMENT_ID, "a1")).toEqual({
+      [other]: "z",
+      [elsewhere]: "w",
+    });
+    expect(withoutAgentDrafts(drafts, LOCAL_ENVIRONMENT_ID, "nobody")).toBe(drafts);
+  });
+});
+
+describe("dropAgentEntries · editor drafts", () => {
+  /** The per-agent maps the cleanup reads, empty but for the drafts. */
+  const stateWith = (editorDrafts: Record<string, string>) =>
+    ({
+      managedLogs: {},
+      transcriptLoading: {},
+      transcriptLoaded: {},
+      sending: {},
+      busyLabel: {},
+      turnStartedAt: {},
+      usage: {},
+      gitStates: {},
+      gitBlocked: {},
+      prStates: {},
+      prChecks: {},
+      prComments: {},
+      prSets: {},
+      gitShortstats: {},
+      composerSeeds: {},
+      composerDrafts: {},
+      delegations: {},
+      delegationNotices: {},
+      autopilot: {},
+      autopilotLog: {},
+      unseenResults: {},
+      rightPanelTabs: {},
+      offSidebarAgents: {},
+      backgroundTasks: {},
+      codeUndo: {},
+      folderChangeWaiting: {},
+      editorDrafts,
+    }) as unknown as AppState;
+
+  it("go with the agent, on its host alone: a recycled id opens no file onto old edits", () => {
+    const mine = editorDraftKey(LOCAL_ENVIRONMENT_ID, "a1", "a.ts");
+    const sameIdElsewhere = editorDraftKey("studio", "a1", "a.ts");
+    const neighbour = editorDraftKey(LOCAL_ENVIRONMENT_ID, "a2", "a.ts");
+    const patch = dropAgentEntries(
+      stateWith({ [mine]: "x", [sameIdElsewhere]: "y", [neighbour]: "z" }),
+      "a1",
+      LOCAL_ENVIRONMENT_ID,
+    );
+    expect(patch.editorDrafts).toEqual({ [sameIdElsewhere]: "y", [neighbour]: "z" });
   });
 });
