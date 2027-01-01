@@ -25,7 +25,7 @@ export { REVIEWER_NAME };
 /** Which custom agent reviews: the picked one when it still exists, else the
  *  one named "Reviewer" — the host's own fallback, mirrored so the picker and
  *  the panel show the agent the host would actually run. Null when neither
- *  exists: nothing reviews until one is created. */
+ *  exists: the host's built-in reviewer runs, on the coding agent's provider. */
 export function resolveReviewer(agents: CustomAgent[], pickedId: string): CustomAgent | null {
   if (pickedId) {
     const picked = agents.find((a) => a.id === pickedId);
@@ -42,7 +42,8 @@ export interface ReviewSlice {
    *  default: only an explicit "false" turns it off. */
   reviewOnPrOpen: boolean;
   /** The custom agent id picked as the reviewer (`review.agent`); "" = unset,
-   *  which the host resolves to the agent named "Reviewer". */
+   *  which the host resolves to the agent named "Reviewer", else to its
+   *  built-in reviewer. */
   reviewAgentId: string;
 
   /** Replace the mirror with the host's table (`get_reviews`). */

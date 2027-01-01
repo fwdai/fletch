@@ -259,7 +259,7 @@ export function GitRepoSection({
     nowMs,
   ]);
 
-  // The Review row's controls: one button (set up / start / re-run / stop), and
+  // The Review row's controls: one button (start / re-run / stop), and
   // the per-thread fix and dismiss. Off the lane whose tree it reads, none.
   // Stop also cancels a start the host is holding for the coder's turn.
   const reviewing = reviewInFlight(review);
@@ -270,12 +270,10 @@ export function GitRepoSection({
           state: review,
           action: reviewing
             ? { label: "Stop", onRun: () => runAction("review-stop") }
-            : reviewer
-              ? {
-                  label: reviewAgain ? "Re-review" : "Review",
-                  onRun: () => runAction("review-start"),
-                }
-              : { label: "Set up", onRun: () => runAction("review-setup") },
+            : {
+                label: reviewAgain ? "Re-review" : "Review",
+                onRun: () => runAction("review-start"),
+              },
           onFix: fixThread,
           onDismiss: dismissThread,
           onOpenReviewer: review?.reviewer?.agent_id ? () => runAction("review-open") : null,

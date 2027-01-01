@@ -26,8 +26,9 @@ export type ReviewPhase =
 export type ReviewTrigger = "manual" | "pr-open" | "re-review";
 
 export interface ReviewReviewer {
-  custom_agent_id: string;
-  /** The custom agent's name, also the author of its threads. */
+  /** The custom agent it was built from; null for the built-in reviewer. */
+  custom_agent_id: string | null;
+  /** The reviewer's name, also the author of its threads. */
   name: string;
   /** Its base provider id (`claude`, `codex`, …). */
   provider: string;

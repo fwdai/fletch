@@ -116,10 +116,9 @@ export const reviewInFlight = (state: ReviewState | null | undefined): boolean =
 export interface ReviewFooterInput {
   state: ReviewState | null;
   /** The custom agent that would review, for the label; null when none is
-   *  configured. */
+   *  configured and the host's built-in reviewer runs. */
   reviewerName: string | null;
-  /** Why this host can't run a review (an old host), or null. No reviewer is
-   *  not a refusal: the reviewer is optional, so `reviewerName` says that. */
+  /** Why this host can't run a review (an old host), or null. */
   refusal: string | null;
 }
 
@@ -136,8 +135,8 @@ export interface FooterInput extends LadderInput {
 
 /** The Review group: start, re-run, stop or cancel the local reviewer, and
  *  reach its transcript. Starting while the coder is mid-turn is fine — the
- *  host queues it. With no reviewer it offers the way to add one; on a host
- *  that can't run one it is offered disabled with the reason. */
+ *  host queues it. On a host that can't run one it is offered disabled with
+ *  the reason. */
 export function reviewActions(input: ReviewFooterInput): FooterAction[] {
   const { state, reviewerName, refusal } = input;
   const items: FooterAction[] = [];
@@ -145,8 +144,6 @@ export function reviewActions(input: ReviewFooterInput): FooterAction[] {
     items.push({ key: "review-stop", label: "Cancel queued review", icon: "close" });
   } else if (state?.phase === "reviewing") {
     items.push({ key: "review-stop", label: "Stop review", icon: "stop" });
-  } else if (!reviewerName && !refusal) {
-    items.push({ key: "review-setup", label: "Set up a reviewer", icon: "search" });
   } else {
     const again = state != null && state.phase !== "idle" && state.phase !== "failed";
     const who = reviewerName ?? state?.reviewer?.name ?? null;

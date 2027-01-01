@@ -901,7 +901,7 @@ allowlist; any op not listed returns `{ ok: false, error: "unknown op" }`.
 | `autopilot_state` | `{ agentId? }` — autopilot as the host runs it (see "Autopilot"): one row per checkout of `agentId`, or of every live agent when it is absent, plus the two opt-out lists | `AutopilotSnapshot` |
 | `autopilot_set` | `{ projectId, enabled }` or `{ agentId, enabled }` — exactly one of the two ids. On a project it is the project's switch (default on); on an agent `enabled: false` pauses that agent's checkouts and `true` resumes them. Persists the host setting, takes effect before the call returns, and emits `autopilot:switches` (always, first) then `autopilot:state` for every checkout it changed | `AutopilotSnapshot` (the whole host's, as `autopilot_state {}` would answer) |
 | `autopilot_log` | `{ agentId?, subdir? }` — what autopilot did, newest first: one agent's checkouts (only the one named when `subdir` is given; the primary's own subdir names the primary), or every agent's when `agentId` is absent. At most the newest 50 rows per checkout are kept | `AutopilotLogEntry[]` |
-| `review_start` | `{ agentId, subdir?, customAgentId? }` — review the checkout's change with the local reviewer (see "Local review"): the custom agent named, else the configured one. While the coder is running or spawning, or a delegation is live on the checkout, the start is queued instead and the answer has phase `queued`; asking again while one is queued keeps the first and answers with it. Refused while a review is running on the checkout, when no reviewer is set up, or when the change can't be read ("couldn't read the change: …") | `ReviewState` |
+| `review_start` | `{ agentId, subdir?, customAgentId? }` — review the checkout's change with the local reviewer (see "Local review"): the custom agent named, else the configured one, else the built-in reviewer. While the coder is running or spawning, or a delegation is live on the checkout, the start is queued instead and the answer has phase `queued`; asking again while one is queued keeps the first and answers with it. Refused while a review is running on the checkout, or when the change can't be read ("couldn't read the change: …") | `ReviewState` |
 | `review_stop` | `{ agentId, subdir? }` — interrupt the reviewer turn running on the checkout, or cancel a start queued for it, if any | `ReviewState` |
 | `get_review` | `{ agentId, subdir? }` — the checkout's review state, looked at now | `ReviewState \| null` |
 | `get_reviews` | `{}` — every checkout with a review state, for a client that connected mid-flight | `ReviewState[]` |
@@ -1899,12 +1899,15 @@ shape as a GitHub review thread (`PrComment`, `source: "local"`, ids
 ops, and picked up by autopilot's `resolve-comments` rung like any other. It
 runs on the host and needs no PR, no origin and no GitHub login.
 
-- **The reviewer** is a custom agent: the `settings` key `review.agent` names
-  it, else the custom agent named "Reviewer" (the starter pack's preset), else
-  there is none and `review_start` refuses. Its brief is the custom agent's
-  own; the host appends the review contract (read-only, report once through
+- **The reviewer** is a custom agent when there is one: the `settings` key
+  `review.agent` names it, else the custom agent named "Reviewer" (the starter
+  pack's preset). With neither, the host's **built-in reviewer** runs: its
+  default brief on the coder's own provider, at that provider's default model
+  and effort, so a review needs no setup (`reviewer.custom_agent_id` is then
+  `null`). The brief is the custom agent's own or the built-in one; the host
+  appends the review contract (read-only, report once through
   `review_submit`). One reviewer workspace per checkout, built from that
-  custom agent's base, model, effort, skills and MCP servers, tagged
+  reviewer's base, model, effort, skills and MCP servers, tagged
   `purpose: "reviewer"` so it is absent from the sidebar (`list_project_chats`
   with that purpose lists it) and cannot publish; archived or discarded with
   its coder.
@@ -1968,8 +1971,8 @@ ReviewState = { agent_id, subdir: string | null,
   phase: "idle" | "queued" | "reviewing" | "findings" | "clean" | "stale"
        | "failed",
   trigger: "manual" | "pr-open" | "re-review" | null,
-  reviewer: { custom_agent_id, name, provider, model: string | null,
-              agent_id: string | null } | null,
+  reviewer: { custom_agent_id: string | null, name, provider,
+              model: string | null, agent_id: string | null } | null,
   round, open, resolved, since_ms, reviewed_signature: string | null,
   error: string | null }
 ```

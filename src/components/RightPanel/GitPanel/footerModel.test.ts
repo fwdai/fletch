@@ -331,13 +331,13 @@ describe("buildFooter · the local reviewer", () => {
     });
   });
 
-  it("offers to set one up when there is no reviewer, which is a choice and not a fault", () => {
+  it("offers the review with no custom reviewer too: the host's built-in one runs", () => {
     const f = footer({
       git: git({ files: [file()] }),
       reviewMenu: menu({ reviewerName: null }),
     });
     expect(group(f, "Review")?.items).toEqual([
-      { key: "review-setup", label: "Set up a reviewer", icon: "search" },
+      { key: "review-start", label: "Review now", icon: "search" },
     ]);
   });
 

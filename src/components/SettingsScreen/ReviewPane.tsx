@@ -10,12 +10,13 @@ import { Mono } from "./CustomAgents/Mono";
 import { SetGroup, SetHead, SetRow, SetToggle } from "./primitives";
 
 /** The `review.agent` value for "let the host pick": the agent named
- *  Reviewer, which the starter pack seeds. */
+ *  Reviewer when there is one, else its built-in reviewer. */
 const DEFAULT_PICK = "";
 
-/** The local reviewer: whether it runs when a PR opens, and which custom
- *  agent does the reviewing. The agent is the whole brief — what it pays
- *  attention to — so editing it is the way to shape reviews. */
+/** The local reviewer: whether it runs when a PR opens, and who does the
+ *  reviewing — the host's built-in reviewer until a custom agent is picked.
+ *  A custom agent is the whole brief — what it pays attention to — so
+ *  editing it is the way to shape reviews. */
 export function ReviewPane() {
   const onPrOpen = useAppStore((s) => s.reviewOnPrOpen);
   const setOnPrOpen = useAppStore((s) => s.setReviewOnPrOpen);
@@ -37,8 +38,8 @@ export function ReviewPane() {
   const options: SelectOption<string>[] = [
     {
       value: DEFAULT_PICK,
-      label: seeded ? `${REVIEWER_NAME} (default)` : "None yet",
-      hint: seeded ? "the starter pack's reviewer" : "create the Reviewer below",
+      label: seeded ? `${REVIEWER_NAME} (default)` : "Built-in (default)",
+      hint: seeded ? "the starter pack's reviewer" : "the coding agent's own provider",
     },
     ...agents.map((a) => ({
       value: a.id,
@@ -68,11 +69,7 @@ export function ReviewPane() {
       <SetGroup label="When">
         <SetRow
           title="Review on PR open"
-          sub={
-            effective
-              ? "Review each PR when it opens, and again after the agent addresses findings."
-              : "Waits for a reviewer. Add one below and PRs get reviewed as they open."
-          }
+          sub="Review each PR when it opens, and again after the agent addresses findings."
         >
           <SetToggle
             on={onPrOpen}
@@ -89,7 +86,7 @@ export function ReviewPane() {
           sub={
             effective
               ? `${effective.name} reviews on ${effective.base}${effective.model ? ` · ${effective.model}` : ""}.`
-              : "No reviewer yet. Create the Reviewer, or pick any custom agent."
+              : "The built-in reviewer, on the same provider as the agent whose change it reads."
           }
         >
           <Select<string>
@@ -101,11 +98,11 @@ export function ReviewPane() {
           />
         </SetRow>
         <SetRow
-          title={effective ? `Edit ${effective.name}'s brief` : "Create the Reviewer"}
+          title={effective ? `Edit ${effective.name}'s brief` : "Customize the reviewer"}
           sub={
             effective
               ? "Tell it what to flag and what to leave alone."
-              : "Add the starter pack's Reviewer agent."
+              : "Create a Reviewer agent from the built-in brief, with a model and brief you can edit."
           }
         >
           {effective ? (
@@ -117,7 +114,7 @@ export function ReviewPane() {
               <Icon name="edit" size={12} /> Edit brief
             </Button>
           ) : (
-            <Button variant="primary" size="sm" onClick={() => void createReviewer()}>
+            <Button variant="outline" size="sm" onClick={() => void createReviewer()}>
               <Icon name="plus" size={12} /> Create Reviewer
             </Button>
           )}
