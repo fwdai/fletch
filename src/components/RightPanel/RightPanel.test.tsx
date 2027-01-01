@@ -33,6 +33,8 @@ vi.mock("@/components/RightPanel/FilePanel", () => ({
       </button>
     ),
 }));
+// The Preview panel is a terminal over the project's process.
+vi.mock("./RunPanel", () => ({ RunPanel: () => <div>the preview</div> }));
 // Nor has the content of a diff: only which file one is open on.
 vi.mock("./Code/DiffView", () => ({
   extOf: () => "ts",
@@ -85,7 +87,7 @@ const dock = () => screen.getByRole("button", { name: /^Show git details/ });
 describe("RightPanel · git inside the Code tab", () => {
   it("has no Git tab, and counts the changed files on Code", () => {
     render(<RightPanel agent={agent} />);
-    expect(tabs().map((t) => t.textContent)).toEqual(["Code1"]);
+    expect(tabs().map((t) => t.textContent)).toEqual(["Code1", "Preview"]);
   });
 
   it("folds git to one line and the next action under the code", () => {
@@ -183,7 +185,7 @@ describe("RightPanel · git inside the Code tab", () => {
       gitStates: { a1: { ...git, files: [] }, [checkoutKey("a1", "api")]: git },
     });
     render(<RightPanel agent={twoRepos} />);
-    expect(tabs().map((t) => t.textContent)).toEqual(["Code1"]);
+    expect(tabs().map((t) => t.textContent)).toEqual(["Code1", "Preview"]);
   });
 
   it("keeps [ and ] from a diff left open in folded git", () => {
@@ -314,5 +316,31 @@ describe("RightPanel · git actions wait for the editor's last write", () => {
     useAppStore.setState({ checkoutWrites: { [gitScopeKey(LOCAL_ENVIRONMENT_ID, "a2")]: 1 } });
     render(<RightPanel agent={agent} />);
     expect(main().textContent).not.toContain("Saving your changes…");
+  });
+});
+
+describe("RightPanel · the Run tab is called Preview, and is there by default", () => {
+  const names = () => tabs().map((t) => t.textContent?.replace(/\d+$/, ""));
+
+  it("lists Preview after Code, and opens on Code as before", () => {
+    render(<RightPanel agent={agent} />);
+    expect(names()).toEqual(["Code", "Preview"]);
+    expect(tabs()[0].className).toContain("active");
+    expect(screen.getByText("the changes")).toBeTruthy();
+  });
+
+  it("shows the project's app when its tab is picked", () => {
+    render(<RightPanel agent={agent} />);
+    fireEvent.click(tabs()[1]);
+    expect(screen.getByText("the preview")).toBeTruthy();
+    expect(useAppStore.getState().rightPanelTabs.a1).toBe("run");
+  });
+
+  it("has no Preview tab when it is switched off", () => {
+    useAppStore.setState({
+      features: { ...useAppStore.getState().features, preview: false },
+    });
+    render(<RightPanel agent={agent} />);
+    expect(names()).toEqual(["Code"]);
   });
 });

@@ -201,7 +201,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
         label: "Git details",
         description: "Show the Code tab with branches, commits and the pull request unfolded.",
       },
-      { id: "panelRun", combos: ["Mod+3"], label: "Run panel" },
+      { id: "panelRun", combos: ["Mod+3"], label: "Preview panel" },
       { id: "panelTerminal", combos: ["Mod+4"], label: "Terminal panel" },
       { id: "toggleTheme", combos: ["Mod+Shift+L"], label: "Switch light / dark theme" },
     ],

@@ -13,12 +13,12 @@ interface Tab {
   label: string;
   icon: IconName;
   count?: number;
-  /** Show a pulsing green "live" dot on the tab (e.g. the Run tab while the
+  /** Show a pulsing green "live" dot on the tab (e.g. the Preview tab while the
    *  project's app is up), so activity is visible from any other tab. */
   live?: boolean;
 }
 
-/** Right rail: tabs for Code / Run / Terminal (each feature-flagged in
+/** Right rail: tabs for Code / Preview / Terminal (each feature-flagged in
  *  settings). The Code tab unifies the list of the agent's changes, each with
  *  its diff, with the file explorer/editor, and carries git beneath them. */
 export function RightPanel({ agent }: { agent: AgentRecord }) {
@@ -26,7 +26,7 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
   // Tab badge: the files with uncommitted changes, across every checkout —
   // the same count the Code panel's Changes switch goes by.
   const gitFiles = useChangedCount(agent);
-  // Live run state (setup or running) → the Run tab shows a green dot, matching
+  // Live run state (setup or running) → the Preview tab shows a green dot, matching
   // the Code panel's "Live" indicator, so a running app is visible from any tab.
   const runActive = useAppStore((s) => {
     const phase = s.runs[agent.id]?.phase;
@@ -42,7 +42,7 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
 
   const tabs: Tab[] = [
     features.code && { id: "code", label: "Code", icon: "code", count: gitFiles },
-    features.run && !runGate && { id: "run", label: "Run", icon: "play", live: runActive },
+    features.preview && !runGate && { id: "run", label: "Preview", icon: "play", live: runActive },
     features.terminal && !shellGate && { id: "term", label: "Terminal", icon: "terminal" },
   ].filter(Boolean) as Tab[];
 
@@ -63,8 +63,8 @@ export function RightPanel({ agent }: { agent: AgentRecord }) {
       <div className="empty-msg" style={{ margin: "auto" }}>
         <div className="et">No side panels enabled</div>
         <div>
-          Turn on Code, Run, or Terminal in <span style={{ color: "var(--accent)" }}>Settings</span>
-          .
+          Turn on Code, Preview, or Terminal in{" "}
+          <span style={{ color: "var(--accent)" }}>Settings</span>.
         </div>
       </div>
     );

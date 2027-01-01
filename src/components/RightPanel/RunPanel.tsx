@@ -33,7 +33,7 @@ import { RunSettingsSheet } from "./RunSettingsSheet";
 export function RunPanel({ agent }: { agent: AgentRecord }) {
   const { api, events } = useEngine();
   // The run is owned by the store (fed by an app-wide `run:state` subscription)
-  // so the Run tab's running dot survives this panel unmounting on a tab switch.
+  // so the Preview tab's running dot survives this panel unmounting on a tab switch.
   const status = useAppStore((s) => s.runs[agent.id]);
   const phase = status?.phase ?? "idle";
   const applyRunState = useAppStore((s) => s.applyRunState);

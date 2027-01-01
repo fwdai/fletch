@@ -23,7 +23,7 @@ const FEATURE_GROUPS: { label: string; items: FeatureItem[] }[] = [
     label: "Side panels",
     items: [
       { key: "code", title: "Code", sub: "Changes, files, and commit & PR actions" },
-      { key: "run", title: "Run", sub: "Dev server with setup table" },
+      { key: "preview", title: "Preview", sub: "The project's app and its output" },
       { key: "terminal", title: "Terminal", sub: "Interactive shell in the checkout" },
     ],
   },
