@@ -2,7 +2,7 @@ use super::*;
 
 fn reviewer() -> ReviewerView {
     ReviewerView {
-        custom_agent_id: "ca-1".into(),
+        custom_agent_id: Some("ca-1".into()),
         name: "Reviewer".into(),
         provider: "codex".into(),
         model: None,
@@ -722,13 +722,13 @@ fn a_queued_start_that_cannot_begin_reads_failed() {
     let _ = t.claim_pending().unwrap();
     t.record_failure(
         FailureOrigin::Queued,
-        "queued review not started: No reviewer is set up — pick one in Settings › Review",
+        "queued review not started: agent is archived",
         None,
     );
     assert_eq!(t.derive(0), Phase::Failed);
     assert_eq!(
         t.error().as_deref(),
-        Some("queued review not started: No reviewer is set up — pick one in Settings › Review")
+        Some("queued review not started: agent is archived")
     );
 }
 
@@ -1019,46 +1019,118 @@ fn custom_agent(conn: &rusqlite::Connection, id: &str, name: &str, base: &str, u
 #[test]
 fn the_reviewer_is_the_request_then_the_setting_then_the_newest_named_reviewer() {
     let c = conn();
-    assert_eq!(resolve_reviewer(&c, None), None, "nothing to pick from");
+    let id = |requested: Option<&str>| resolve_reviewer(&c, requested, "claude").custom_agent_id;
 
     custom_agent(&c, "ca-old", "reviewer", "claude", 1);
     custom_agent(&c, "ca-new", "Reviewer", "codex", 2);
     custom_agent(&c, "ca-other", "Architect", "claude", 3);
-    let by_name = resolve_reviewer(&c, None).unwrap();
+    let by_name = resolve_reviewer(&c, None, "claude");
     assert_eq!(
-        by_name.custom_agent_id, "ca-new",
+        by_name.custom_agent_id.as_deref(),
+        Some("ca-new"),
         "newest, case-insensitive"
     );
-    assert_eq!(by_name.base, "codex");
+    assert_eq!(by_name.base, "codex", "its own provider, not the coder's");
     assert_eq!(by_name.model.as_deref(), Some("gpt-5"));
     assert_eq!(by_name.effort.as_deref(), Some("high"));
 
     crate::database::set_setting(&c, SETTING_AGENT, "ca-old").unwrap();
-    assert_eq!(
-        resolve_reviewer(&c, None).unwrap().custom_agent_id,
-        "ca-old"
-    );
+    assert_eq!(id(None).as_deref(), Some("ca-old"));
     // A setting that no longer resolves falls through to the name.
     crate::database::set_setting(&c, SETTING_AGENT, "ca-gone").unwrap();
-    assert_eq!(
-        resolve_reviewer(&c, None).unwrap().custom_agent_id,
-        "ca-new"
-    );
+    assert_eq!(id(None).as_deref(), Some("ca-new"));
 
     assert_eq!(
-        resolve_reviewer(&c, Some("ca-other"))
-            .unwrap()
-            .custom_agent_id,
-        "ca-other",
+        id(Some("ca-other")).as_deref(),
+        Some("ca-other"),
         "an explicit request wins"
     );
     assert_eq!(
-        resolve_reviewer(&c, Some("ca-gone"))
-            .unwrap()
-            .custom_agent_id,
-        "ca-new",
+        id(Some("ca-gone")).as_deref(),
+        Some("ca-new"),
         "a dangling request falls through"
     );
+}
+
+/// With no custom agent to pick, the built-in reviewer reviews: the default
+/// brief on the coder's own provider, so a fresh install needs no setup.
+#[test]
+fn with_no_custom_reviewer_the_built_in_one_reviews_on_the_coders_provider() {
+    let c = conn();
+    let built_in = resolve_reviewer(&c, None, "codex");
+    assert_eq!(
+        built_in,
+        ReviewerSpec {
+            custom_agent_id: None,
+            name: DEFAULT_REVIEWER_NAME.into(),
+            base: "codex".into(),
+            model: None,
+            effort: None,
+        }
+    );
+    assert!(BUILT_IN_BRIEF.contains("rigorous code reviewer"));
+
+    // Neither a dangling request nor a dangling setting leaves a checkout
+    // without a reviewer, and an agent that is not the Reviewer is not one.
+    custom_agent(&c, "ca-other", "Architect", "claude", 1);
+    crate::database::set_setting(&c, SETTING_AGENT, "ca-gone").unwrap();
+    assert_eq!(resolve_reviewer(&c, Some("ca-gone"), "codex"), built_in);
+
+    // A custom Reviewer takes over as soon as there is one.
+    custom_agent(&c, "ca-rev", "Reviewer", "claude", 2);
+    assert_eq!(
+        resolve_reviewer(&c, None, "codex")
+            .custom_agent_id
+            .as_deref(),
+        Some("ca-rev")
+    );
+}
+
+/// A reviewer workspace on record is kept only when it was built from the
+/// reviewer that would run now.
+#[test]
+fn a_reviewer_on_record_is_reused_only_for_the_reviewer_it_was_built_from() {
+    let record = |custom: Option<&str>, provider: &str| {
+        let mut r = crate::workspace::new_agent_record(
+            "rev-1".into(),
+            "rev-1".into(),
+            provider.into(),
+            TrackedRepo {
+                repo_path: "/r".into(),
+                subdir: "repo".into(),
+                branch: None,
+                parent_branch: None,
+                pr_base: None,
+                base_sha: None,
+                pr_number: None,
+                pr_url: None,
+                pr_title: None,
+                pr_state: None,
+                label: None,
+                adopted_checkout: None,
+            },
+            String::new(),
+        );
+        r.custom_agent_id = custom.map(str::to_string);
+        r
+    };
+    let built_in = ReviewerSpec::built_in("codex");
+    assert!(built_in.built(&record(None, "codex")));
+    assert!(
+        !built_in.built(&record(None, "claude")),
+        "the built-in reviewer follows the coder's provider"
+    );
+    assert!(
+        !built_in.built(&record(Some("ca-1"), "codex")),
+        "a custom agent's reviewer is not the built-in one"
+    );
+
+    let c = conn();
+    custom_agent(&c, "ca-1", "Reviewer", "codex", 1);
+    let custom = resolve_reviewer(&c, None, "claude");
+    assert!(custom.built(&record(Some("ca-1"), "codex")));
+    assert!(!custom.built(&record(Some("ca-2"), "codex")));
+    assert!(!custom.built(&record(None, "codex")));
 }
 
 #[test]

@@ -127,6 +127,30 @@ export function hostAccountNote(environments: EnvironmentEntry[]): string | null
   return `This account is This Mac's. ${who} signs in with its own. Connect ${which} there with \`fletch-host github login\`.`;
 }
 
+/** What Settings › Review has to say while any host is paired: the page is
+ *  This Mac's, and a host picks its reviewer from its own library. Names the
+ *  connected hosts from before the built-in reviewer, which review nothing
+ *  until a custom agent is added there. Null while no host is paired, like
+ *  [`hostAccountNote`], and not a gate for the same reason: the controls work,
+ *  on This Mac. */
+export function hostReviewNote(environments: EnvironmentEntry[]): string | null {
+  const hosts = environments.filter((e) => e.kind === "remote");
+  if (hosts.length === 0) return null;
+  const who = hosts.length === 1 ? hosts[0].name : "Each paired host";
+  const note = `These settings are This Mac's. ${who} picks its own reviewer, from the agents on it.`;
+  // Only a host that has answered a handshake has said what it does, and one
+  // that runs no review at all has its own line in the host's note.
+  const without = hosts.filter(
+    (h) =>
+      h.connection === "connected" &&
+      gateReason(h, "review") === null &&
+      gateReason(h, "reviewBuiltIn") !== null,
+  );
+  if (without.length === 0) return note;
+  const names = without.map((h) => h.name).join(" and ");
+  return `${note} ${names} ${without.length === 1 ? "has" : "have"} no built-in reviewer: update ${without.length === 1 ? "it" : "them"}, or add a Reviewer agent there.`;
+}
+
 /** The host's own version, for the rows that identify it. Null for the local
  *  environment and for a host that has not reported one (nothing has been
  *  greeted yet, or the handshake predates the field). */

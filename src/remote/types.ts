@@ -147,6 +147,16 @@ export function hostSupports(protocol: HostProtocol | null | undefined, op: stri
   return protocol ? protocol.ops.includes(op) : V2_DEFAULT_OPS.includes(op);
 }
 
+/** Whether the connected host has the named behaviour (`protocol.features`):
+ *  something an op it already answers does now and did not always do. A host
+ *  that reported no `protocol` is from before every feature. */
+export function hostHasFeature(
+  protocol: HostProtocol | null | undefined,
+  feature: string,
+): boolean {
+  return protocol?.features.includes(feature) ?? false;
+}
+
 /** Where and how to reach a host. `pairingToken` present = `pair`, otherwise
  *  `hello`; the device's credential is its Noise static key, held in Rust, so
  *  there is nothing token-shaped here for a saved host. */

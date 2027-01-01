@@ -331,13 +331,30 @@ describe("buildFooter · the local reviewer", () => {
     });
   });
 
-  it("offers to set one up when there is no reviewer, which is a choice and not a fault", () => {
+  it("offers the review with no custom reviewer too: the host's built-in one runs", () => {
     const f = footer({
       git: git({ files: [file()] }),
       reviewMenu: menu({ reviewerName: null }),
     });
     expect(group(f, "Review")?.items).toEqual([
-      { key: "review-setup", label: "Set up a reviewer", icon: "search" },
+      { key: "review-start", label: "Review now", icon: "search" },
+    ]);
+  });
+
+  it("names who would review now, not who reviewed last", () => {
+    // A round by a custom agent, then the pick went back to the built-in one.
+    const last = {
+      phase: "clean",
+      reviewer: { custom_agent_id: "ca-1", name: "Architect", agent_id: "rev-1" },
+    } as ReviewState;
+    const f = footer({
+      git: git({ files: [file()] }),
+      reviewMenu: menu({ state: last, reviewerName: null }),
+    });
+    expect(group(f, "Review")?.items).toEqual([
+      { key: "review-start", label: "Re-review", icon: "search" },
+      // The last round's transcript is still the one to open.
+      { key: "review-open", label: "Open reviewer transcript", icon: "notebookPen" },
     ]);
   });
 

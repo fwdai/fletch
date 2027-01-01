@@ -11,7 +11,12 @@ import { REVIEWER_NAME } from "@/starterPack/presets";
 import type { CustomAgent } from "@/storage/customAgents";
 import { setSetting } from "@/storage/settings";
 import { newestWins } from "@/util/newestWins";
-import { environmentEntry } from "./environments";
+import {
+  type EnvironmentEntry,
+  type EnvironmentId,
+  environmentEntry,
+  LOCAL_ENVIRONMENT_ID,
+} from "./environments";
 import { gateReason } from "./gates";
 import { checkoutKey } from "./git";
 import type { SliceCreator } from "./types";
@@ -22,16 +27,41 @@ export const REVIEW_AGENT_KEY = "review.agent";
 
 export { REVIEWER_NAME };
 
-/** Which custom agent reviews: the picked one when it still exists, else the
- *  one named "Reviewer" — the host's own fallback, mirrored so the picker and
- *  the panel show the agent the host would actually run. Null when neither
- *  exists: nothing reviews until one is created. */
+/** Which custom agent reviews on This Mac: the picked one when it still
+ *  exists, else the one named "Reviewer" — the host's own fallback, mirrored
+ *  so the picker and the panel show the agent it would actually run. Null when
+ *  neither exists: the built-in reviewer runs, on the coding agent's provider. */
 export function resolveReviewer(agents: CustomAgent[], pickedId: string): CustomAgent | null {
   if (pickedId) {
     const picked = agents.find((a) => a.id === pickedId);
     if (picked) return picked;
   }
   return agents.find((a) => a.name.trim().toLowerCase() === REVIEWER_NAME.toLowerCase()) ?? null;
+}
+
+/** [`resolveReviewer`] for a checkout on `hostId`. The agents and the pick
+ *  are This Mac's, so they name the reviewer only there: a paired host
+ *  resolves its own from its own library, which this app does not see. */
+export function reviewerOn(
+  hostId: EnvironmentId,
+  agents: CustomAgent[],
+  pickedId: string,
+): CustomAgent | null {
+  return hostId === LOCAL_ENVIRONMENT_ID ? resolveReviewer(agents, pickedId) : null;
+}
+
+/** How a host from before the built-in reviewer refuses a start with no
+ *  custom reviewer in its library. Its message goes on to point at Settings ›
+ *  Review, which in this app is this Mac's and cannot fix it. */
+const NO_REVIEWER_REFUSAL = "No reviewer is set up";
+
+/** What a failed start says. The one refusal above is replaced by where its
+ *  fix is: on the host. */
+export function reviewStartError(env: EnvironmentEntry, error: unknown): string {
+  const onHost = String(error).includes(NO_REVIEWER_REFUSAL)
+    ? gateReason(env, "reviewBuiltIn")
+    : null;
+  return `Couldn't start the review: ${onHost ?? error}`;
 }
 
 export interface ReviewSlice {
@@ -42,7 +72,8 @@ export interface ReviewSlice {
    *  default: only an explicit "false" turns it off. */
   reviewOnPrOpen: boolean;
   /** The custom agent id picked as the reviewer (`review.agent`); "" = unset,
-   *  which the host resolves to the agent named "Reviewer". */
+   *  which the host resolves to the agent named "Reviewer", else to its
+   *  built-in reviewer. */
   reviewAgentId: string;
 
   /** Replace the mirror with the host's table (`get_reviews`). */
@@ -106,7 +137,7 @@ export const createReviewSlice: SliceCreator<ReviewSlice> = (set, get, { api, ho
         const state = await api.reviewStart(agentId, subdir, customAgentId);
         if (state) get().applyReviewChanged(state);
       } catch (e) {
-        get().setLastError(`Couldn't start the review: ${e}`);
+        get().setLastError(reviewStartError(environmentEntry(hostId), e));
       }
     },
 

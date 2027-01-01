@@ -161,7 +161,7 @@ pub struct Protocol {
     pub ops: Vec<&'static str>,
     /// The forwarded-event whitelist.
     pub events: Vec<&'static str>,
-    /// Named behaviours that are neither an op nor an event. None yet.
+    /// Named behaviours that are neither an op nor an event ([`FEATURES`]).
     pub features: Vec<&'static str>,
 }
 
@@ -917,6 +917,11 @@ pub fn protocol_descriptor() -> Protocol {
     protocol_descriptor_for(&dispatch::Scope::ALL)
 }
 
+/// Every named behaviour this host has beyond its ops and events: what an
+/// existing op does now that it did not always do, so a client cannot read it
+/// off the op list.
+pub const FEATURES: &[&str] = &[crate::review::engine::FEATURE_BUILT_IN];
+
 /// The descriptor as one *device* sees it: `ops` narrowed to what its pairing
 /// scopes reach, everything else unchanged. This is what makes the scope gate
 /// free on the client — a phone or desktop already hides an op the host does not
@@ -929,7 +934,7 @@ pub fn protocol_descriptor_for(scopes: &[dispatch::Scope]) -> Protocol {
         version: PROTOCOL_VERSION,
         ops: [dispatch::ops_for(scopes), dispatch::SESSION_OPS.to_vec()].concat(),
         events: events::FORWARDED_EVENTS.to_vec(),
-        features: Vec::new(),
+        features: FEATURES.to_vec(),
     }
 }
 

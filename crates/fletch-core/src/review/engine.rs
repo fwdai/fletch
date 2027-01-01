@@ -45,10 +45,20 @@ pub const EVENT_CHANGED: &str = "review:changed";
 /// `settings` key: review every PR as it opens. Absent reads as on.
 pub const SETTING_ON_PR_OPEN: &str = "review.on_pr_open";
 /// `settings` key: the custom agent that reviews. Absent or blank falls back
-/// to the custom agent named [`DEFAULT_REVIEWER_NAME`].
+/// to the custom agent named [`DEFAULT_REVIEWER_NAME`], then to the built-in
+/// reviewer.
 pub const SETTING_AGENT: &str = "review.agent";
-/// The starter pack's reviewer preset, matched by name (case-insensitive).
+/// The starter pack's reviewer preset, matched by name (case-insensitive), and
+/// what the built-in reviewer is called.
 pub const DEFAULT_REVIEWER_NAME: &str = "Reviewer";
+/// The `protocol.features` name of the built-in reviewer: this host reviews
+/// with no custom agent set up. A client reads its absence as a host that
+/// refuses `review_start` until one is.
+pub const FEATURE_BUILT_IN: &str = "review_built_in";
+/// The built-in reviewer's brief: what it pays attention to. The starter
+/// pack's Reviewer agent carries the same text (`src/starterPack/presets.ts`,
+/// held equal by a test there).
+const BUILT_IN_BRIEF: &str = include_str!("reviewer_brief.md");
 
 /// Automatic re-reviews one PR gets; a manual start is never budgeted.
 pub const MAX_ROUNDS_PER_PR: u32 = 3;
@@ -296,7 +306,8 @@ pub enum FailureOrigin {
     /// A look couldn't verify the review is current (its content digest
     /// failed): `stale`.
     Scan,
-    /// A round couldn't begin (no reviewer, unreadable change, …): `failed`.
+    /// A round couldn't begin (an archived coder, an unreadable change, …):
+    /// `failed`.
     Start,
     /// A round began and didn't report (spawn, send, timeout, no report):
     /// `failed`.
@@ -325,11 +336,12 @@ pub struct Failure {
 
 // ── the view and the state ───────────────────────────────────────────────────
 
-/// The reviewer a checkout has: the custom agent it was built from and the
-/// hidden workspace that runs it (`agent_id`, once spawned).
+/// The reviewer a checkout has: the custom agent it was built from (`None` =
+/// the built-in reviewer) and the hidden workspace that runs it (`agent_id`,
+/// once spawned).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewerView {
-    pub custom_agent_id: String,
+    pub custom_agent_id: Option<String>,
     pub name: String,
     pub provider: String,
     pub model: Option<String>,
@@ -840,14 +852,36 @@ pub fn cheap_signature(git: &crate::git_state::GitState) -> String {
 
 // ── reviewer resolution ──────────────────────────────────────────────────────
 
-/// The custom agent that reviews, as its row has it.
+/// Who reviews: a custom agent as its row has it, or the built-in reviewer
+/// (`custom_agent_id` is `None`) — [`BUILT_IN_BRIEF`] on the coder's own
+/// provider, at that provider's default model and effort.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewerSpec {
-    pub custom_agent_id: String,
+    pub custom_agent_id: Option<String>,
     pub name: String,
     pub base: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+}
+
+impl ReviewerSpec {
+    fn built_in(provider: &str) -> Self {
+        Self {
+            custom_agent_id: None,
+            name: DEFAULT_REVIEWER_NAME.to_string(),
+            base: provider.to_string(),
+            model: None,
+            effort: None,
+        }
+    }
+
+    /// Whether `record` is a reviewer built from this spec: the same custom
+    /// agent, and for the built-in reviewer the same provider too — that one
+    /// follows the coder's, which a custom agent's id does not stand for.
+    fn built(&self, record: &AgentRecord) -> bool {
+        record.custom_agent_id == self.custom_agent_id
+            && (self.custom_agent_id.is_some() || record.provider == self.base)
+    }
 }
 
 fn spec_of(row: &serde_json::Map<String, serde_json::Value>) -> Option<ReviewerSpec> {
@@ -859,7 +893,7 @@ fn spec_of(row: &serde_json::Map<String, serde_json::Value>) -> Option<ReviewerS
             .map(str::to_string)
     };
     Some(ReviewerSpec {
-        custom_agent_id: text("id")?,
+        custom_agent_id: Some(text("id")?),
         name: text("name").unwrap_or_else(|| DEFAULT_REVIEWER_NAME.to_string()),
         base: text("base")?,
         model: text("model"),
@@ -875,11 +909,17 @@ fn custom_agent_by_id(conn: &rusqlite::Connection, id: &str) -> Option<ReviewerS
 }
 
 /// The reviewer to use: `requested`, else the `review.agent` setting, else
-/// the newest custom agent named "Reviewer" — the first that resolves.
+/// the newest custom agent named "Reviewer" — the first that resolves — else
+/// the built-in reviewer on `coder_provider`. There is always one.
 pub fn resolve_reviewer(
     conn: &rusqlite::Connection,
     requested: Option<&str>,
-) -> Option<ReviewerSpec> {
+    coder_provider: &str,
+) -> ReviewerSpec {
+    custom_reviewer(conn, requested).unwrap_or_else(|| ReviewerSpec::built_in(coder_provider))
+}
+
+fn custom_reviewer(conn: &rusqlite::Connection, requested: Option<&str>) -> Option<ReviewerSpec> {
     fn clean(s: Option<&str>) -> Option<&str> {
         s.map(str::trim).filter(|s| !s.is_empty())
     }
@@ -1150,8 +1190,8 @@ async fn fail(
 // ── the reviewer workspace ───────────────────────────────────────────────────
 
 /// The reviewer workspace for `coder`'s checkout `repo`, reused when the one
-/// on record is live and built from the same custom agent, else spawned
-/// adopting the coder's checkout.
+/// on record is live and built from the same reviewer, else spawned adopting
+/// the coder's checkout.
 async fn ensure_reviewer(
     ctx: &Arc<EngineCtx>,
     sup: &Arc<Supervisor>,
@@ -1171,7 +1211,7 @@ async fn ensure_reviewer(
         match sup.workspace.agent(id) {
             Ok(record)
                 if record.archive.is_none()
-                    && record.custom_agent_id.as_deref() == Some(spec.custom_agent_id.as_str())
+                    && spec.built(&record)
                     && crate::sandbox::stamped_engine(&record) == wanted_engine =>
             {
                 if !sup.agents.lock().contains_key(id) {
@@ -1195,13 +1235,15 @@ async fn ensure_reviewer(
             _ => {}
         }
     }
-    let profile = {
+    let profile = spec.custom_agent_id.as_deref().and_then(|id| {
         let conn = ctx.db.lock();
-        crate::agent_profile::library::resolve_custom_agent(
-            &conn,
-            &spec.custom_agent_id,
-            &spec.base,
-        )
+        crate::agent_profile::library::resolve_custom_agent(&conn, id, &spec.base)
+    });
+    // A custom agent's brief is its own, empty included; the built-in
+    // reviewer has the default one.
+    let instructions = match &spec.custom_agent_id {
+        Some(_) => profile.as_ref().and_then(|p| p.instructions.clone()),
+        None => Some(BUILT_IN_BRIEF.trim().to_string()),
     };
     let coder_name = coder.title.clone().unwrap_or_else(|| coder.name.clone());
     let req = SpawnRequest {
@@ -1210,10 +1252,10 @@ async fn ensure_reviewer(
         name: None,
         effort: spec.effort.clone(),
         model: spec.model.clone(),
-        instructions: profile.as_ref().and_then(|p| p.instructions.clone()),
+        instructions,
         handoff: None,
         lineage: None,
-        custom_agent_id: Some(spec.custom_agent_id.clone()),
+        custom_agent_id: spec.custom_agent_id.clone(),
         skills: profile
             .as_ref()
             .map(|p| p.skills.clone())
@@ -1410,15 +1452,6 @@ pub async fn start(
             return Err(Error::Other(ALREADY_RUNNING.into()));
         }
     }
-    let resolves = {
-        let conn = ctx.db.lock();
-        resolve_reviewer(&conn, custom_agent_id).is_some()
-    };
-    if !resolves {
-        return Err(Error::Other(
-            "No reviewer is set up — pick one in Settings › Review".into(),
-        ));
-    }
     // Held first, so no move starts on the checkouts between this decision and
     // the reviewer coming up in them. A move that has them reads as busy.
     let claimed = sup
@@ -1540,13 +1573,8 @@ async fn begin_round(
     }
     let spec = {
         let conn = ctx.db.lock();
-        resolve_reviewer(&conn, custom_agent_id)
-    }
-    .ok_or_else(|| {
-        unread(Error::Other(
-            "No reviewer is set up — pick one in Settings › Review".into(),
-        ))
-    })?;
+        resolve_reviewer(&conn, custom_agent_id, &coder.provider)
+    };
     let Some(Look {
         counts, sighting, ..
     }) = look(ctx, sup, key, Scan::Full).await
@@ -1622,13 +1650,11 @@ async fn deliver_round(
     let spec_id = tracked
         .reviewer
         .as_ref()
-        .map(|r| r.custom_agent_id.clone())
-        .unwrap_or_default();
+        .and_then(|r| r.custom_agent_id.clone());
     let spec = {
         let conn = ctx.db.lock();
-        resolve_reviewer(&conn, Some(&spec_id))
-    }
-    .ok_or_else(|| Error::Other("the reviewer is no longer set up".into()))?;
+        resolve_reviewer(&conn, spec_id.as_deref(), &coder.provider)
+    };
     let reviewer = ensure_reviewer(ctx, sup, &coder, &repo, &spec, tracked.reviewer.as_ref())
         .await
         .map_err(|e| Error::Other(format!("the reviewer could not start: {e}")))?;
@@ -2094,17 +2120,6 @@ async fn tick(ctx: &Arc<EngineCtx>, sup: &Arc<Supervisor>) {
         if gate != AutoReview::Allow {
             continue;
         }
-        let resolves = {
-            let conn = ctx.db.lock();
-            resolve_reviewer(&conn, None).is_some()
-        };
-        if !resolves {
-            table.update_existing(&key, |t| {
-                t.note = Some("no reviewer is set up for the automatic re-review".into())
-            });
-            refresh(ctx, sup, &key).await;
-            continue;
-        }
         if !tracked.auto_budget_left(pr_number) {
             let why =
                 format!("re-review budget spent for PR #{pr_number} ({MAX_ROUNDS_PER_PR} rounds)");
@@ -2114,9 +2129,9 @@ async fn tick(ctx: &Arc<EngineCtx>, sup: &Arc<Supervisor>) {
         }
         let (ctx, sup, key) = (ctx.clone(), sup.clone(), key.clone());
         crate::host::spawn(async move {
-            // A round records its own failures. A refusal before it — no
-            // reviewer set up — is recorded here, on this code, so the same
-            // state is not retried every tick.
+            // A round records its own failures. A refusal before it — an
+            // archived coder, a checkout that no longer resolves — is recorded
+            // here, on this code, so the same state is not retried every tick.
             let result = start(
                 &ctx,
                 &sup,

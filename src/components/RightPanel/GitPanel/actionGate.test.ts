@@ -51,7 +51,7 @@ describe("gateAction", () => {
   });
 
   it("lets the local reviewer start, stop and open while the agent works — the host queues it", () => {
-    for (const key of ["review-start", "review-stop", "review-open", "review-setup"]) {
+    for (const key of ["review-start", "review-stop", "review-open"]) {
       expect(gateAction(key, { ...open, delegationActive: true, busy: true })).toBeNull();
     }
     // …but not on a host that has no reviewer to run.

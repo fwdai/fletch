@@ -13,6 +13,7 @@ import {
   gateReason,
   hostAccountNote,
   hostProvidersNote,
+  hostReviewNote,
   hostSignInFix,
   hostSkew,
   hostVersionLabel,
@@ -28,12 +29,12 @@ const local: EnvironmentEntry = {
   connection: "connected",
 };
 
-const host = (ops?: string[]): EnvironmentEntry => ({
+const host = (ops?: string[], features: string[] = []): EnvironmentEntry => ({
   id: "host-key-1",
   name: "Cloud box",
   kind: "remote",
   connection: "connected",
-  ...(ops ? { protocol: { version: 2, ops, events: [], features: [] } } : {}),
+  ...(ops ? { protocol: { version: 2, ops, events: [], features } } : {}),
 });
 
 /** Every op any gate names: what a host has to answer for the app to offer it
@@ -41,11 +42,27 @@ const host = (ops?: string[]): EnvironmentEntry => ({
  *  added later cannot quietly fall out of the fixtures below. */
 const GATED_OPS: string[] = (Object.keys(GATES) as GateName[]).flatMap((g) => [...requiredOps(g)]);
 
+/** The named behaviour `gate` needs beside its ops, if any. */
+const featureOf = (gate: GateName): string | undefined =>
+  (GATES[gate] as { feature?: string }).feature;
+
+/** Every feature any gate names, derived from the table like the ops. */
+const GATED_FEATURES: string[] = (Object.keys(GATES) as GateName[]).flatMap(
+  (g) => featureOf(g) ?? [],
+);
+
+/** A host that answers and does everything this app gates on. */
+const current = (without: string[] = []): EnvironmentEntry =>
+  host([...V2_DEFAULT_OPS, ...GATED_OPS.filter((op) => !without.includes(op))], GATED_FEATURES);
+
+/** Whether a host from before the descriptor closes `gate` by itself: it
+ *  answers the v2 set and has no named behaviour. */
+const closedOnOldHost = (gate: GateName): boolean =>
+  featureOf(gate) !== undefined || !requiredOps(gate).every((op) => V2_DEFAULT_OPS.includes(op));
+
 /** The gates a host from before the descriptor closes by itself: those needing
  *  something the v2 set it answers does not carry. */
-const OLD_HOST_CLOSED = (Object.keys(GATES) as GateName[]).filter(
-  (g) => !requiredOps(g).every((op) => V2_DEFAULT_OPS.includes(op)),
-).length;
+const OLD_HOST_CLOSED = (Object.keys(GATES) as GateName[]).filter(closedOnOldHost).length;
 
 describe("gateReason", () => {
   // `ops` is scoped per device (`dispatch::ops_for`): one paired to observe is
@@ -297,9 +314,7 @@ describe("closedGates", () => {
 
     // A host from before the descriptor answers the v2 set: every gate needing
     // an op that landed after that set is closed.
-    const expected = (Object.keys(GATES) as GateName[]).filter(
-      (name) => !requiredOps(name).every((op) => V2_DEFAULT_OPS.includes(op)),
-    );
+    const expected = (Object.keys(GATES) as GateName[]).filter(closedOnOldHost);
     expect(expected.length).toBeGreaterThan(0);
     expect(closedGates(old).map((g) => g.name)).toEqual(expected);
     for (const gate of closedGates(old)) {
@@ -308,8 +323,25 @@ describe("closedGates", () => {
     }
   });
 
-  it("closes nothing on a host that answers every gated op", () => {
-    expect(closedGates(host([...V2_DEFAULT_OPS, ...GATED_OPS]))).toEqual([]);
+  it("closes nothing on a host that answers every gated op and has every gated feature", () => {
+    expect(closedGates(current())).toEqual([]);
+  });
+
+  it("closes a gate on a missing feature alone, the ops all answered", () => {
+    // The release before the built-in reviewer: `review_start` is on the wire
+    // and refuses until a custom reviewer exists.
+    const before = host([...V2_DEFAULT_OPS, ...GATED_OPS]);
+    expect(closedGates(before).map((g) => g.name)).toEqual(["reviewBuiltIn"]);
+    expect(gateReason(before, "review")).toBeNull();
+    expect(gateReason(before, "reviewBuiltIn")).toBe(GATES.reviewBuiltIn.reason);
+    expect(gateReason(current(), "reviewBuiltIn")).toBeNull();
+    // Never gated locally, and closed with its op on a host from before both.
+    expect(gateReason(local, "reviewBuiltIn")).toBeNull();
+    expect(gateReason(host(), "reviewBuiltIn")).toBe(GATES.reviewBuiltIn.reason);
+    // The feature without the op is not a reviewer either.
+    expect(gateReason(host([...V2_DEFAULT_OPS], GATED_FEATURES), "reviewBuiltIn")).toBe(
+      GATES.reviewBuiltIn.reason,
+    );
   });
 });
 
@@ -332,13 +364,13 @@ describe("hostSkew", () => {
   });
 
   it("says nothing about a connected host that answers every gated op", () => {
-    expect(hostSkew(host([...V2_DEFAULT_OPS, ...GATED_OPS]), CLIENT)).toBeNull();
+    expect(hostSkew(current(), CLIENT)).toBeNull();
   });
 
   it("names the gaps while there are few of them", () => {
     // Everything but forking and restoring a session.
     const missing = ["fork_agent", "restore_agent"];
-    const nearly = host([...V2_DEFAULT_OPS, ...GATED_OPS.filter((op) => !missing.includes(op))]);
+    const nearly = current(missing);
 
     const skew = hostSkew(withVersion(nearly, "0.7.30"), CLIENT);
 
@@ -508,6 +540,39 @@ describe("hostProvidersNote", () => {
 
   it("says nothing about a provider whose login state is unknown", () => {
     expect(hostProvidersNote(withProviders([provider({ id: "pi", auth: "unknown" })]))).toBeNull();
+  });
+});
+
+describe("hostReviewNote", () => {
+  const named = (env: EnvironmentEntry, name: string): EnvironmentEntry => ({ ...env, name });
+
+  it("says nothing while no host is paired", () => {
+    expect(hostReviewNote([local])).toBeNull();
+  });
+
+  it("says the page is This Mac's and a host picks its own reviewer", () => {
+    expect(hostReviewNote([local, current()])).toBe(
+      "These settings are This Mac's. Cloud box picks its own reviewer, from the agents on it.",
+    );
+    expect(hostReviewNote([local, current(), named(current(), "Studio")])).toBe(
+      "These settings are This Mac's. Each paired host picks its own reviewer, from the agents on it.",
+    );
+  });
+
+  it("names the connected hosts from before the built-in reviewer", () => {
+    const before = host([...V2_DEFAULT_OPS, ...GATED_OPS]);
+    expect(hostReviewNote([local, before])).toContain(
+      "Cloud box has no built-in reviewer: update it, or add a Reviewer agent there.",
+    );
+    expect(hostReviewNote([local, before, named(before, "Studio")])).toContain(
+      "Cloud box and Studio have no built-in reviewer: update them, or add a Reviewer agent there.",
+    );
+    // A host that runs no review at all is the host note's to report, and one
+    // that has not answered a handshake has said nothing yet.
+    expect(hostReviewNote([local, host()])).not.toContain("built-in");
+    expect(hostReviewNote([local, { ...before, connection: "connecting" }])).not.toContain(
+      "built-in",
+    );
   });
 });
 

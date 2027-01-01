@@ -956,10 +956,9 @@ fn the_protocol_descriptor_reports_the_whole_wire_surface() {
     // provider, so losing the row silently would un-gate the spawn flow.
     assert!(protocol.ops.contains(&"host_providers"));
     assert_eq!(protocol.events.as_slice(), super::events::FORWARDED_EVENTS);
-    assert!(
-        protocol.features.is_empty(),
-        "no feature flag has been defined yet"
-    );
+    // A review with no custom agent set up: an older host has `review_start`
+    // and refuses it, so the op list alone cannot say.
+    assert_eq!(protocol.features, ["review_built_in"]);
 }
 
 #[test]

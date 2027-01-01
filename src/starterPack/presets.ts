@@ -62,17 +62,19 @@ Every ticket you propose carries: what it is, why it matters now, the concrete c
   mcpServerIds: [],
 };
 
-/** The local reviewer's name: Settings › Review's default pick, and the name
- *  the host falls back to when none is picked — so it is the idempotency key
- *  the installer and the "Create Reviewer" affordance both match on. */
+/** The local reviewer's name: the custom agent the host uses when none is
+ *  picked — so it is the idempotency key the installer and the "Create
+ *  Reviewer" affordance both match on. */
 export const REVIEWER_NAME = "Reviewer";
 
 /** The reviewer: reads a change in the workspace it was made in and reports
  *  what would break. The brief is what it pays attention to; how it reads the
  *  change and how it reports (read-only, one verdict with file-and-line
  *  findings) is the host's review contract, appended at launch — and when it
- *  runs as a workflow step, the step's own verdict contract. Exported on its
- *  own so Settings › Review can seed it without the whole pack. */
+ *  runs as a workflow step, the step's own verdict contract. The brief is the
+ *  host's built-in reviewer's too (`review/reviewer_brief.md` in fletch-core,
+ *  held equal by a test), so this agent is that one made editable. Exported
+ *  on its own so Settings › Review can seed it without the whole pack. */
 export const REVIEWER_PRESET: NewCustomAgent = {
   name: REVIEWER_NAME,
   description: "Reviews a change for bugs, regressions and missing cases",
