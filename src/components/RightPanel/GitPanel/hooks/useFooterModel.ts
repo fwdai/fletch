@@ -37,6 +37,8 @@ export function useFooterModel(input: {
   customActive: boolean;
   delegationActive: boolean;
   busy: boolean;
+  /** One of the Code panel's own writes to the checkout is still landing. */
+  writing: boolean;
   /** A local review is queued or running on the checkout, whichever lane is
    *  in view. */
   reviewActive: boolean;
@@ -68,7 +70,7 @@ export function useFooterModel(input: {
   const laneBranch = prState?.branch ?? null;
   const checkoutBranch = gitState?.branch || null;
   const workSinceMerge = gitState != null && hasWorkSinceMerge(gitState);
-  const { delegationActive, busy, primaryCheckout, reviewActive, agentWorking } = input;
+  const { delegationActive, busy, writing, primaryCheckout, reviewActive, agentWorking } = input;
   const treeDirty = (gitState?.files.length ?? 0) > 0;
   const gate = useCallback(
     (key: string) =>
@@ -79,6 +81,7 @@ export function useFooterModel(input: {
         mergeAllowed,
         delegationActive,
         busy,
+        writing,
         reviewActive,
         agentWorking,
         treeDirty,
@@ -92,6 +95,7 @@ export function useFooterModel(input: {
       mergeAllowed,
       delegationActive,
       busy,
+      writing,
       reviewActive,
       agentWorking,
       treeDirty,

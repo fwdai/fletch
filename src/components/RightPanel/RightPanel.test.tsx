@@ -262,24 +262,57 @@ describe("RightPanel · git actions wait for the editor's last write", () => {
     useAppStore.setState({
       delegateAction,
       github: { authenticated: true } as AppState["github"],
-      editorSaves: { [saves]: 1 },
+      checkoutWrites: { [saves]: 1 },
     });
     render(<RightPanel agent={agent} />);
-    expect(main().textContent).toContain("Saving your edits…");
+    expect(main().textContent).toContain("Saving your changes…");
     expect(main().disabled).toBe(true);
     fireEvent.click(main());
     expect(delegateAction).not.toHaveBeenCalled();
 
-    act(() => useAppStore.setState({ editorSaves: {} }));
-    expect(main().textContent).not.toContain("Saving your edits…");
+    act(() => useAppStore.setState({ checkoutWrites: {} }));
+    expect(main().textContent).not.toContain("Saving your changes…");
     expect(main().disabled).toBe(false);
     fireEvent.click(main());
     expect(delegateAction).toHaveBeenCalledTimes(1);
   });
 
-  it("does not wait on another workspace's writes", () => {
-    useAppStore.setState({ editorSaves: { [gitScopeKey(LOCAL_ENVIRONMENT_ID, "a2")]: 1 } });
+  it("holds a review's start too, which reads the tree, and leaves Stop alone", () => {
+    const startReview = vi.fn(async () => {});
+    const stopReview = vi.fn(async () => {});
+    useAppStore.setState({
+      startReview,
+      stopReview,
+      customAgents: [{ id: "ca-1", name: "Reviewer" }] as AppState["customAgents"],
+      checkoutWrites: { [saves]: 1 },
+    });
+    useAppStore.getState().setRightPanelTab("a1", "git");
     render(<RightPanel agent={agent} />);
-    expect(main().textContent).not.toContain("Saving your edits…");
+    const onRow = () => document.querySelector(".rg-review-act") as HTMLButtonElement;
+
+    expect(onRow().textContent).toBe("Review");
+    fireEvent.click(onRow());
+    expect(startReview).not.toHaveBeenCalled();
+
+    act(() => useAppStore.setState({ checkoutWrites: {} }));
+    fireEvent.click(onRow());
+    expect(startReview).toHaveBeenCalledTimes(1);
+
+    // A review already reading the checkout can still be stopped mid-save.
+    act(() =>
+      useAppStore.setState({
+        reviews: { a1: { agent_id: "a1", phase: "reviewing" } } as unknown as AppState["reviews"],
+        checkoutWrites: { [saves]: 1 },
+      }),
+    );
+    expect(onRow().textContent).toBe("Stop");
+    fireEvent.click(onRow());
+    expect(stopReview).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not wait on another workspace's writes", () => {
+    useAppStore.setState({ checkoutWrites: { [gitScopeKey(LOCAL_ENVIRONMENT_ID, "a2")]: 1 } });
+    render(<RightPanel agent={agent} />);
+    expect(main().textContent).not.toContain("Saving your changes…");
   });
 });

@@ -44,7 +44,8 @@ const file: CheckoutFileContents = {
 /** Settle the write in flight: `land()` or `fail()`. */
 let land = () => {};
 let fail = () => {};
-const pending = () => useAppStore.getState().editorSaves[gitScopeKey(LOCAL_ENVIRONMENT_ID, "a1")];
+const pending = () =>
+  useAppStore.getState().checkoutWrites[gitScopeKey(LOCAL_ENVIRONMENT_ID, "a1")];
 const open = () =>
   render(
     <FileEditor

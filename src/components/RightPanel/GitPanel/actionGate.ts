@@ -3,7 +3,7 @@
 // every action the footer emits — the primary and each menu row — and again by
 // `runAction` before it dispatches, so nothing reaches the host that the
 // button wouldn't: not a stale menu, not the composer's shortcut, not a row
-// picked on a lane the action isn't about. Seven rules, in the order a user
+// picked on a lane the action isn't about. Eight rules, in the order a user
 // would want to hear them.
 //
 // Store-free, so the phone runs the same gate over the same footer: the one
@@ -31,6 +31,10 @@ export interface GateContext {
   delegationActive: boolean;
   /** One of the panel's own actions is in flight on this checkout. */
   busy: boolean;
+  /** One of the client's own writes to the checkout (a save of its editor, a
+   *  change made in its file explorer) is still on its way to disk. Always
+   *  false on a client that writes no files. */
+  writing: boolean;
   /** A local review is queued or running on this checkout. */
   reviewActive: boolean;
   /** The agent is mid-turn (or still starting) in this checkout. */
@@ -108,6 +112,11 @@ export function gateAction(key: string, ctx: GateContext): Gate | null {
   }
   if (ctx.busy && !HARMLESS.has(key)) {
     return { reason: "An action is already running on this checkout", quiet: true };
+  }
+  // A review reads the tree as it is, so it starts once the client's own
+  // writes have landed. Stopping one or opening its transcript reads nothing.
+  if (ctx.writing && key === "review-start") {
+    return { reason: "Your changes are still being saved", quiet: true };
   }
   if (ctx.reviewActive && !reviewAllows(key)) {
     return { reason: "A local review is reading this checkout. Stop it to act now." };
