@@ -51,6 +51,10 @@ pub const SETTING_AGENT: &str = "review.agent";
 /// The starter pack's reviewer preset, matched by name (case-insensitive), and
 /// what the built-in reviewer is called.
 pub const DEFAULT_REVIEWER_NAME: &str = "Reviewer";
+/// The `protocol.features` name of the built-in reviewer: this host reviews
+/// with no custom agent set up. A client reads its absence as a host that
+/// refuses `review_start` until one is.
+pub const FEATURE_BUILT_IN: &str = "review_built_in";
 /// The built-in reviewer's brief: what it pays attention to. The starter
 /// pack's Reviewer agent carries the same text (`src/starterPack/presets.ts`,
 /// held equal by a test there).

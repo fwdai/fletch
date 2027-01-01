@@ -105,9 +105,9 @@ export function GitRepoSection({
   const hasOrigin = gitState?.has_origin ?? true;
 
   // The local reviewer on this checkout: the host's state (a mirror, like
-  // `delegations`), the custom agent that would review (none is fine: it is
-  // optional, and the controls offer to set one up), and the older host that
-  // can't run one.
+  // `delegations`), the custom agent that would review (none is fine: the
+  // host's built-in reviewer runs, and on a host from before it the controls
+  // offer to set one up), and the older host that can't run a review at all.
   const review = useAppStore((s) => s.reviews[key] ?? null);
   const customAgents = useAppStore((s) => s.customAgents);
   const reviewAgentId = useAppStore((s) => s.reviewAgentId);
@@ -116,6 +116,7 @@ export function GitRepoSection({
     [customAgents, reviewAgentId],
   );
   const reviewGate = useGate("review");
+  const builtInReviewer = useGate("reviewBuiltIn") === null;
   const nowMs = useReviewClock(review?.phase);
   // Who a queued review waits for, as the composer names the agent: its
   // custom agent, else its provider.
@@ -178,7 +179,12 @@ export function GitRepoSection({
     primaryCheckout: subdir === undefined,
     // The reviewer reads the tree, so it is offered on the tree's lane.
     reviewMenu: actsOnTree
-      ? { state: review, reviewerName: reviewer?.name ?? null, refusal: reviewGate }
+      ? {
+          state: review,
+          reviewerName: reviewer?.name ?? null,
+          builtIn: builtInReviewer,
+          refusal: reviewGate,
+        }
       : undefined,
   });
 
@@ -259,7 +265,7 @@ export function GitRepoSection({
     nowMs,
   ]);
 
-  // The Review row's controls: one button (start / re-run / stop), and
+  // The Review row's controls: one button (set up / start / re-run / stop), and
   // the per-thread fix and dismiss. Off the lane whose tree it reads, none.
   // Stop also cancels a start the host is holding for the coder's turn.
   const reviewing = reviewInFlight(review);
@@ -270,10 +276,12 @@ export function GitRepoSection({
           state: review,
           action: reviewing
             ? { label: "Stop", onRun: () => runAction("review-stop") }
-            : {
-                label: reviewAgain ? "Re-review" : "Review",
-                onRun: () => runAction("review-start"),
-              },
+            : reviewer || builtInReviewer
+              ? {
+                  label: reviewAgain ? "Re-review" : "Review",
+                  onRun: () => runAction("review-start"),
+                }
+              : { label: "Set up", onRun: () => runAction("review-setup") },
           onFix: fixThread,
           onDismiss: dismissThread,
           onOpenReviewer: review?.reviewer?.agent_id ? () => runAction("review-open") : null,

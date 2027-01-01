@@ -25,7 +25,8 @@ export { REVIEWER_NAME };
 /** Which custom agent reviews: the picked one when it still exists, else the
  *  one named "Reviewer" — the host's own fallback, mirrored so the picker and
  *  the panel show the agent the host would actually run. Null when neither
- *  exists: the host's built-in reviewer runs, on the coding agent's provider. */
+ *  exists: the host's built-in reviewer runs, on the coding agent's provider
+ *  — or nobody does, on a host from before it (the `reviewBuiltIn` gate). */
 export function resolveReviewer(agents: CustomAgent[], pickedId: string): CustomAgent | null {
   if (pickedId) {
     const picked = agents.find((a) => a.id === pickedId);

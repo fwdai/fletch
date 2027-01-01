@@ -14,7 +14,7 @@
 // The local environment is never gated. That is the whole rule for it: with no
 // paired hosts every gate below answers `null` and the app is what it was.
 
-import { type HostProvider, hostSupports } from "@/remote/types";
+import { type HostProvider, hostHasFeature, hostSupports } from "@/remote/types";
 import type { EnvironmentEntry } from "./environments";
 
 /** One thing the UI offers, and why a remote host may not be able to.
@@ -24,6 +24,9 @@ import type { EnvironmentEntry } from "./environments";
  *  control that fails halfway through. */
 interface Gate {
   op: string | readonly string[];
+  /** A named behaviour the flow needs beside its ops (`protocol.features`):
+   *  for what a host that already answers the op may still not do. */
+  feature?: string;
   /** The feature itself, in two or three words — what a list of what this host
    *  cannot do reads as. The `reason` is the sentence; this is the name. */
   label: string;
@@ -236,6 +239,15 @@ export const GATES = {
     label: "Local review",
     reason: "This host is too old to run a local reviewer. Update it.",
   },
+  /** The host's built-in reviewer: a review with no custom agent set up. A
+   *  host from before it answers `review_start` and refuses it until a custom
+   *  reviewer exists, so its clients keep offering the way to add one. */
+  reviewBuiltIn: {
+    op: "review_start",
+    feature: "review_built_in",
+    label: "Built-in reviewer",
+    reason: "This host reviews only with a custom agent. Update it, or add a reviewer.",
+  },
   fork: {
     op: "fork_agent",
     label: "Forking",
@@ -393,8 +405,10 @@ export function requiredOps(gate: GateName): readonly string[] {
  *  on an error. */
 export function gateReason(env: EnvironmentEntry, gate: GateName): string | null {
   if (env.kind === "local") return null;
-  if (requiredOps(gate).every((op) => hostSupports(env.protocol, op))) return null;
-  return GATES[gate].reason;
+  const { feature, reason }: Gate = GATES[gate];
+  const answers = requiredOps(gate).every((op) => hostSupports(env.protocol, op));
+  const behaves = feature === undefined || hostHasFeature(env.protocol, feature);
+  return answers && behaves ? null : reason;
 }
 
 /** Why none of `gates` can run in `env`, or null while at least one of them
@@ -424,7 +438,8 @@ export interface ClosedGate {
 /** Every gate closed in `env`, in table order. Empty for the local environment
  *  and for a host that answers everything this app asks of it.
  *
- *  Membership in `protocol.ops`, never a version comparison — `gateReason` is
+ *  Membership in `protocol.ops` and `protocol.features`, never a version
+ *  comparison — `gateReason` is
  *  the only judge here, so the list and the controls themselves can never
  *  disagree (src/remote/types.ts, `hostSupports`). */
 export function closedGates(env: EnvironmentEntry): ClosedGate[] {

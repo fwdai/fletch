@@ -823,8 +823,11 @@ older than the other. The rules that make that safe:
 - **`protocol` says what this host answers.** `{ version, ops, events, features }`:
   `ops` is every name the device may send (the dispatcher's allowlist plus the
   ops the session layer answers itself), `events` the forwarded-event whitelist,
-  `features` named behaviours that are neither — none defined yet. It is the
-  whole surface, not a delta.
+  `features` named behaviours that are neither: what an existing op does now
+  that it did not always do. One is defined, `review_built_in` — the host
+  reviews with its built-in reviewer when no custom agent is set up (see
+  "Local review"); a host without it refuses `review_start` until one is. It
+  is the whole surface, not a delta.
 - **`ops` is per device, not per host.** It is the host's surface narrowed to
   the calling device's pairing scopes (see "Scopes"), so the membership gate a
   client already uses to hide what a host lacks also hides what *this device*
@@ -1904,7 +1907,9 @@ runs on the host and needs no PR, no origin and no GitHub login.
   pack's preset). With neither, the host's **built-in reviewer** runs: its
   default brief on the coder's own provider, at that provider's default model
   and effort, so a review needs no setup (`reviewer.custom_agent_id` is then
-  `null`). The brief is the custom agent's own or the built-in one; the host
+  `null`). A host that does this lists `review_built_in` in
+  `protocol.features`; one that does not refuses `review_start` with "No
+  reviewer is set up", and a client keeps offering the way to add one there. The brief is the custom agent's own or the built-in one; the host
   appends the review contract (read-only, report once through
   `review_submit`). One reviewer workspace per checkout, built from that
   reviewer's base, model, effort, skills and MCP servers, tagged

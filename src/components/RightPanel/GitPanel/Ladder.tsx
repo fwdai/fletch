@@ -16,7 +16,7 @@ import { GitLink } from "./shared";
  *  and reach the reviewer's own transcript. */
 export interface ReviewBodies {
   state: ReviewState | null;
-  /** The row's one button — Review / Re-review / Stop — or null when
+  /** The row's one button — Set up / Review / Re-review / Stop — or null when
    *  the host has no reviewer to offer. */
   action: { label: string; onRun: () => void } | null;
   /** Hand one thread to the coding agent (`resolve-comments`, scoped to it). */

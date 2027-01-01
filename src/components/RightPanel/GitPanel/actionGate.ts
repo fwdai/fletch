@@ -82,6 +82,7 @@ const HARMLESS = new Set([
   "review-start",
   "review-stop",
   "review-open",
+  "review-setup",
 ]);
 
 /** What stays open while a local review reads the checkout: an allow-list, so

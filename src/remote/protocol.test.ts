@@ -24,6 +24,7 @@ import {
   HOST_KEY_MISMATCH_REASON,
   type HostProtocol,
   type HostTarget,
+  hostHasFeature,
   hostSupports,
   PAIRING_CODE_REFUSED,
   type PairStep,
@@ -1347,6 +1348,15 @@ describe("capability descriptor", () => {
     expect(hostSupports(reported, "answer_publish_approval")).toBe(true);
     // Not a union with the defaults: the descriptor is the whole surface.
     expect(hostSupports(reported, "register_push")).toBe(false);
+  });
+
+  it("reads a feature only from a host that lists it", () => {
+    const listed = { ...descriptor(["review_start"]), features: ["review_built_in"] };
+    expect(hostHasFeature(listed, "review_built_in")).toBe(true);
+    expect(hostHasFeature(descriptor(["review_start"]), "review_built_in")).toBe(false);
+    // A host from before the descriptor is from before every feature.
+    expect(hostHasFeature(null, "review_built_in")).toBe(false);
+    expect(hostHasFeature(undefined, "review_built_in")).toBe(false);
   });
 
   it("keeps the descriptor from hello, and null from a host that sends none", async () => {
