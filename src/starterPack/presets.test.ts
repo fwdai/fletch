@@ -1,10 +1,13 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { REVIEWER_PRESET } from "./presets";
 
 describe("the Reviewer preset", () => {
-  it("is seeded with the host's built-in brief, whole and trimmed", () => {
-    const brief = REVIEWER_PRESET.instructions;
-    expect(brief.startsWith("You are a rigorous code reviewer.")).toBe(true);
-    expect(brief.endsWith("so review feedback never stops the run.")).toBe(true);
+  it("carries the same brief as the host's built-in reviewer", () => {
+    const hostBrief = readFileSync(
+      new URL("../../crates/fletch-core/src/review/reviewer_brief.md", import.meta.url),
+      "utf8",
+    );
+    expect(REVIEWER_PRESET.instructions).toBe(hostBrief.trim());
   });
 });

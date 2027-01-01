@@ -52,7 +52,8 @@ pub const SETTING_AGENT: &str = "review.agent";
 /// what the built-in reviewer is called.
 pub const DEFAULT_REVIEWER_NAME: &str = "Reviewer";
 /// The built-in reviewer's brief: what it pays attention to. The starter
-/// pack's Reviewer agent is seeded from the same text.
+/// pack's Reviewer agent carries the same text (`src/starterPack/presets.ts`,
+/// held equal by a test there).
 const BUILT_IN_BRIEF: &str = include_str!("reviewer_brief.md");
 
 /// Automatic re-reviews one PR gets; a manual start is never budgeted.
